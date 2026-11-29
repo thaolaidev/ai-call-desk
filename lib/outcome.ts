@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { notifyLine } from "./line";
 import { prettyPhone } from "./phone";
 import type { LeadStatus, Outcome } from "./status";
-import { deliverResult } from "./sync";
+import { clearCalling, deliverResult } from "./sync";
 import { dispatchChat } from "./chat";
 
 export type Turn = { role: "ai" | "owner" | "system"; text: string };
@@ -44,7 +44,9 @@ export async function applyCallResult(db: SupabaseClient, r: CallResult) {
   const { data: s } = await db.from("settings").select("retry_gap_min,max_attempts").eq("id", 1).single();
 
   const a = (r.analysis ?? {}) as Record<string, any>;
-  const attempts = (lead.attempts ?? 0) + 1;
+  // ระบบฟังคำตอบไม่ได้ (เช่น เครดิต Gemini หมด) = ความผิดของระบบ ไม่ใช่ของเจ้าของ → ไม่นับครั้ง โทรใหม่ใน 30 นาที ไม่ส่งผลเข้าแชท
+  const sysErr = !!a.system_error;
+  const attempts = (lead.attempts ?? 0) + (sysErr ? 0 : 1);
   const now = Date.now();
 
   let status: LeadStatus = r.outcome;
@@ -60,6 +62,7 @@ export async function applyCallResult(db: SupabaseClient, r: CallResult) {
     status = "callback";
     nextCallAt = new Date(now + (s?.retry_gap_min ?? 120) * 60_000).toISOString();
   }
+  if (sysErr) { status = "noanswer"; nextCallAt = new Date(now + 30 * 60_000).toISOString(); }
   const maxed = attempts >= (s?.max_attempts ?? 3);
   if (r.outcome === "callback") {
     const when = typeof a.callback_at === "string" ? Date.parse(a.callback_at) : NaN;
@@ -75,7 +78,7 @@ export async function applyCallResult(db: SupabaseClient, r: CallResult) {
 
   // มีเบอร์สำรอง (Phone 2) และเบอร์นี้ไม่รับ/ไม่ติด/ไม่ใช่เจ้าของ → สลับไปโทรเบอร์สำรองทันที (ครั้งเดียว)
   let switchPhone: string | null = null;
-  if (!maxed && lead.alt_phone && lead.alt_phone !== lead.phone && ["noanswer", "invalid", "wrong_number"].includes(r.outcome)) {
+  if (!sysErr && !maxed && lead.alt_phone && lead.alt_phone !== lead.phone && ["noanswer", "invalid", "wrong_number"].includes(r.outcome)) {
     switchPhone = lead.alt_phone;
     status = "noanswer";
     nextCallAt = new Date(now + 60_000).toISOString();
@@ -122,7 +125,11 @@ export async function applyCallResult(db: SupabaseClient, r: CallResult) {
   }
 
   // ห้องจากแชท: ส่งผลกลับทันที (ไม่รอรอบ 30 นาที) ให้การ์ดห้องอัปเดต แล้วโทรห้องถัดไปในคิวแชทต่อ
-  if (call.via_chat) {
+  if (call.via_chat && sysErr) {
+    // ไม่ส่งผล "ฟังไม่ชัด" เข้าแชท แค่เอาป้ายกำลังโทรออก · ไม่โทรห้องถัดไปต่อ (ห้องโทรถูกพักไว้แล้ว)
+    await clearCalling(lead).catch(() => null);
+    await db.from("calls").update({ sync_status: "skipped", sync_error: "ระบบฟังคำตอบไม่ได้ ไม่ส่งผลเข้าแชท" }).eq("id", r.callId);
+  } else if (call.via_chat) {
     // ไม่รับสาย/ต้องโทรซ้ำ → ส่ง "ยังไม่แน่นอน" + โทรแล้ว (หลังบ้านยังไม่รองรับ → deliverResult ตั้งกำลังโทรค้างไว้แทน)
     await deliverResult(db, r.callId).catch(() => null);
     await dispatchChat(db).catch(() => null);

@@ -54,6 +54,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  // ถอดเสียงคำตอบไม่ได้ทั้งสาย (เช่น เครดิต Gemini หมด) → ไม่ใช่ "ฟังไม่ชัด" ของเจ้าของ
+  // นับเป็นระบบขัดข้อง: ไม่นับครั้ง ไม่ส่งผลเข้าแชท และพักห้องโทรไว้ (รับเข้าคิว) กันโทรเสียเปล่าทุกสาย
+  const ans0: any[] = Array.isArray(r.answers) ? r.answers : [];
+  const sttError = r.stt_error ? String(r.stt_error) : null;
+  if (sttError && !ans0.some((a) => !a.error && String(a.text ?? "").trim())) {
+    await applyCallResult(db, {
+      callId: call.id,
+      outcome: "noanswer",
+      durationSec: Number(r.duration_sec) || null,
+      summary: "ระบบฟังคำตอบไม่ได้ (AI ถอดเสียงขัดข้อง) · จะโทรใหม่ ไม่นับครั้ง",
+      endedReason: "answered (sip) · stt error",
+      transcript: [{ role: "system", text: `ถอดเสียงไม่ได้: ${sttError.slice(0, 160)}` }],
+      analysis: { call_kind: "error", system_error: sttError.slice(0, 300) },
+    });
+    await db.from("call_rooms").update({ chat_mode: "queue" }).eq("chat_mode", "auto");
+    return NextResponse.json({ ok: true, note: "stt error · rooms paused" });
+  }
+
   // เก็บไฟล์เสียงทั้งสาย + ให้ AI สรุปละเอียดอีกรอบ (คำตอบรายข้อจากระหว่างสายใช้เป็นหลัก)
   const file = form?.get("recording");
   let recordingPath: string | null = null;
