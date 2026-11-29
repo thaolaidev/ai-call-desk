@@ -104,11 +104,16 @@ export async function POST(req: NextRequest) {
   if (outcome === "unclear" && NEG_AVAIL.test(availText.replace(/\s+/g, ""))) outcome = "not_avail";
   // ยังไม่ได้คำตอบเรื่องห้องว่างจริง (เจ้าของวางสาย / ถามกลับ / ไม่ตอบ) แต่ AI ฟังทั้งสายสรุปว่า "ว่าง"
   // → ไม่เชื่อ (อาจเดาจากคำพูดของบอทเอง) ให้เป็น "ไม่ได้คำตอบ" แล้วโทรซ้ำตามรอบ
-  const availAnswered = answers.some((a) => a.step === "avail" && (a.intent === "yes" || a.intent === "no"));
+  // ได้ยินคำว่า "ว่าง" ชัดๆ ตอนถามห้องว่าง (ไม่มีคำปฏิเสธ) = เจ้าของตอบแล้วว่าว่าง แม้ AI ตีเป็นฟังไม่ชัด
+  const availWords = answers.filter((a) => a.step === "avail" && a.text).map((a) => String(a.text));
+  const saidAvail = availWords.some((t) => { const x = t.replace(/\s+/g, ""); return !NEG_AVAIL.test(x) && /ว่าง/.test(x.replace(/(ยัง)?ไม่(ได้)?ว่าง|ว่างไม่/g, "")); });
+  const availAnswered = saidAvail || answers.some((a) => a.step === "avail" && (a.intent === "yes" || a.intent === "no"));
   const unconfirmedAvail = groupOf(outcome) === "avail" && liveOutcome === "unclear" && !availAnswered;
   if (unconfirmedAvail) outcome = "unclear";
   // รับสายแล้วเจ้าของวางสายเองก่อนตอบเรื่องห้องว่าง = "ตัดสาย" (เหมือนตัดสายตอนเรียกเข้า)
   //  → ยังไม่แน่นอน + โทรซ้ำ ทั้ง 2 ห้อง (ไม่ใช่ฟังไม่ชัด)
+  // ได้ยินว่าว่าง แต่สายจบก่อนได้ผลครบ (วางสาย/ฟังข้ออื่นไม่ชัด) → ว่าง + รอโทรซ้ำ (ถามเรื่องต่างชาติให้ครบรอบหน้า)
+  if (saidAvail && (outcome === "unclear" || outcome === "noanswer")) outcome = "avail";
   const ownerHungUp = r.owner_hangup === true && outcome === "unclear" && !availAnswered;
   if (ownerHungUp) outcome = "noanswer"; // รับสายแล้ววางก่อนตอบ → ยังไม่แน่นอน + โทรซ้ำ (ทั้ง 2 ห้อง)
   const pick = (k: string) => live[k] ?? (full?.details as any)?.[k] ?? null;
@@ -149,6 +154,7 @@ export async function POST(req: NextRequest) {
         ? `ผลจัดเป็น "ว่าง" แต่คำตอบ/สรุปบอกว่าไม่ว่าง${availText ? ` ("${availText}")` : ""} — ระบบเปลี่ยนเป็นไม่ว่าง ควรฟังเสียงซ้ำ`
         : conflict ? `ระหว่างสายได้ยินว่า "${liveOutcome}" แต่ฟังทั้งสายได้ "${fullOutcome}" — ควรฟังเสียงซ้ำ` : null,
       answer_text: answers.map((a) => a.text).filter(Boolean).join(" / "),
+      owner_said: (availWords.at(-1) ?? availText) || null, // คำตอบเรื่องห้องว่างตามที่เจ้าของพูด → ขึ้นในหมายเหตุ
       transcript_full: full?.transcript ?? null,
     },
     transcript: answers.flatMap((a) => [
