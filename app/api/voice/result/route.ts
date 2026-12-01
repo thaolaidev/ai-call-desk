@@ -107,9 +107,16 @@ export async function POST(req: NextRequest) {
   // ได้ยินคำว่า "ว่าง" ชัดๆ ตอนถามห้องว่าง (ไม่มีคำปฏิเสธ) = เจ้าของตอบแล้วว่าว่าง แม้ AI ตีเป็นฟังไม่ชัด
   const availWords = answers.filter((a) => a.step === "avail" && a.text).map((a) => String(a.text));
   const saidAvail = availWords.some((t) => { const x = t.replace(/\s+/g, ""); return !NEG_AVAIL.test(x) && /ว่าง/.test(x.replace(/(ยัง)?ไม่(ได้)?ว่าง|ว่างไม่/g, "")); });
-  const availAnswered = saidAvail || answers.some((a) => a.step === "avail" && (a.intent === "yes" || a.intent === "no"));
+  const ACK_ONLY = /^(?:(?:ครับ|คับ|ค่ะ|คะ|ค่า|ข่า|ใช่|ถูกต้อง|ถูก|อือ|อืม|อื้อ|ฮะ|ฮับ|จ้ะ|จ้า|จ่ะ|โอเค|ok|okay|yes|ผม|ๆ)[\s,.!ๆ]*)+$/i;
+  // เจ้าของตอบรับระหว่างสายว่าว่าง: พูดคำว่า "ว่าง" หรือตอบแค่ "ครับ/ค่ะ/ใช่" ต่อคำถามห้องว่าง และไม่มีคำปฏิเสธ
+  const ownerYes = !NEG_AVAIL.test(availText.replace(/\s+/g, "")) && (saidAvail
+    || answers.some((a) => a.step === "avail" && (a.intent === "yes" || ACK_ONLY.test(String(a.text ?? "").trim()))));
+  const availAnswered = ownerYes || saidAvail || answers.some((a) => a.step === "avail" && (a.intent === "yes" || a.intent === "no"));
   const unconfirmedAvail = groupOf(outcome) === "avail" && liveOutcome === "unclear" && !availAnswered;
   if (unconfirmedAvail) outcome = "unclear";
+  // เจ้าของตอบว่าว่างระหว่างสาย แต่สรุปหลังวางสายกลับเป็นไม่ว่าง/ไม่ชัด → เชื่อคำของเจ้าของ (ให้ฟังซ้ำ)
+  const keptOwnerYes = ownerYes && (outcome === "not_avail" || outcome === "unclear");
+  if (keptOwnerYes) outcome = groupOf(liveOutcome) === "avail" ? liveOutcome : "avail";
   // รับสายแล้วเจ้าของวางสายเองก่อนตอบเรื่องห้องว่าง = "ตัดสาย" (เหมือนตัดสายตอนเรียกเข้า)
   //  → ยังไม่แน่นอน + โทรซ้ำ ทั้ง 2 ห้อง (ไม่ใช่ฟังไม่ชัด)
   // ได้ยินว่าว่าง แต่สายจบก่อนได้ผลครบ (วางสาย/ฟังข้ออื่นไม่ชัด) → ว่าง + รอโทรซ้ำ (ถามเรื่องต่างชาติให้ครบรอบหน้า)
@@ -125,7 +132,9 @@ export async function POST(req: NextRequest) {
     callId: call.id,
     outcome,
     durationSec: Number(r.duration_sec) || null,
-    summary: ownerHungUp
+    summary: keptOwnerYes
+      ? `⚠️ ควรฟังซ้ำ · ระหว่างสายเจ้าของตอบว่าว่าง${full?.summary ? ` (สรุปหลังวางสาย: ${full.summary})` : ""}`
+      : ownerHungUp
       ? "เจ้าของรับสายแล้ววางก่อนตอบเรื่องห้องว่าง"
       : `${unconfirmedAvail ? "⚠️ เจ้าของยังไม่ได้ตอบว่าห้องว่าง · " : conflict ? "⚠️ ควรฟังซ้ำ · " : ""}${full?.summary || (liveSummary ? `เจ้าของตอบ — ${liveSummary}` : "")}` || null,
     endedReason: "answered (sip)",
@@ -148,7 +157,9 @@ export async function POST(req: NextRequest) {
       current_lease_until: full?.current_lease_until ?? null,
       summary_th: full?.summary ?? null,
       live_outcome: liveOutcome,
-      needs_review: unconfirmedAvail
+      needs_review: keptOwnerYes
+        ? `เจ้าของตอบ "${availText}" ตอนถามห้องว่าง แต่ AI ${fullOutcome ? `ฟังทั้งสายสรุปว่า "${fullOutcome}"` : "ฟังไม่ชัด"} — ระบบใช้ "ว่าง" ตามคำตอบเจ้าของ`
+        : unconfirmedAvail
         ? `AI ฟังทั้งสายสรุปว่า "${fullOutcome}" แต่ระหว่างสายเจ้าของยังไม่ได้ตอบว่าห้องว่าง — ระบบไม่นับเป็นว่าง จะโทรซ้ำ`
         : textConflict
         ? `ผลจัดเป็น "ว่าง" แต่คำตอบ/สรุปบอกว่าไม่ว่าง${availText ? ` ("${availText}")` : ""} — ระบบเปลี่ยนเป็นไม่ว่าง ควรฟังเสียงซ้ำ`
