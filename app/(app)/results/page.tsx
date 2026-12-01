@@ -9,7 +9,7 @@ import { Pill } from "@/components/Pill";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
-type SP = Promise<{ outcome?: string; id?: string; seg?: string; range?: string; from?: string; to?: string }>;
+type SP = Promise<{ outcome?: string; id?: string; seg?: string; range?: string; from?: string; to?: string; q?: string }>;
 const SEG_TABS = [["all", "ทั้งหมด"], ["new", "Check ทรัพย์ใหม่"], ["old", "Check สถานะห้อง"]] as const;
 const RANGES = [["today", "วันนี้"], ["yesterday", "เมื่อวาน"], ["7d", "7 วัน"], ["30d", "30 วัน"], ["all", "ทั้งหมด"]] as const;
 const DAY = 24 * 3600_000;
@@ -61,8 +61,21 @@ export default async function ResultsPage({ searchParams }: { searchParams: SP }
   let q = sb.from("calls").select("id, outcome, started_at, duration_sec, attempt, summary, segment, sync_status, via_chat, leads!calls_lead_id_fkey(condo, owner_name, segment, code, external_id)").eq("state", "ended").order("started_at", { ascending: false }).limit(150);
   if (outcome !== "all") q = q.eq("outcome", outcome);
   if (seg !== "all") q = q.eq("segment", seg);
-  if (rg.from) q = q.gte("started_at", rg.from);
-  if (rg.to) q = q.lt("started_at", rg.to);
+  // ค้นหาด้วยรหัสทรัพย์ / เลขข้อความ / เบอร์ / ชื่อคอนโด → ค้นทุกวันที่ (ไม่จำกัดช่วงวันที่)
+  const search = String(sp.q ?? "").trim().slice(0, 60);
+  if (search) {
+    const safe = search.replace(/[,()%*]/g, " ").trim();
+    const digits = safe.replace(/\D/g, "");
+    const msgNo = /^#?\d+$/.test(safe) ? safe.replace("#", "") : "";
+    const ors = [`code.ilike.%${safe}%`, `condo.ilike.%${safe}%`];
+    if (msgNo) ors.push(`external_id.ilike.msg-${msgNo}-%`);
+    if (digits.length >= 4) ors.push(`phone.ilike.%${digits}%`);
+    const { data: hits } = await sb.from("leads").select("id").or(ors.join(",")).limit(300);
+    q = q.in("lead_id", (hits ?? []).map((h: any) => h.id).concat(["00000000-0000-0000-0000-000000000000"]));
+  } else {
+    if (rg.from) q = q.gte("started_at", rg.from);
+    if (rg.to) q = q.lt("started_at", rg.to);
+  }
   // ตัวเลขสรุป: Supabase ส่งได้ครั้งละไม่เกิน 1,000 แถว → ดึงทีละหน้าจนครบ
   const countAll = async () => {
     const out: any[] = [];
@@ -125,6 +138,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: SP }
     const p = new URLSearchParams({
       ...(seg !== "all" ? { seg } : {}), ...(outcome !== "all" ? { outcome } : {}),
       ...(range !== "today" ? { range } : {}), ...(range === "custom" && sp.from ? { from: sp.from } : {}), ...(range === "custom" && sp.to ? { to: sp.to } : {}),
+      ...(search ? { q: search } : {}),
       ...o,
     });
     if (p.get("outcome") === "all") p.delete("outcome");
@@ -137,7 +151,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: SP }
 
   return (
     <>
-      <Top title="ผลการโทร" sub={`${rg.label} · บทสนทนากับเจ้าของห้องที่ถอดเป็นข้อความ และสรุปโดย AI`} />
+      <Top title="ผลการโทร" sub={search ? `ค้นหา "${search}" · ทุกวันที่ · รายการด้านล่างเฉพาะสายที่ตรง` : `${rg.label} · บทสนทนากับเจ้าของห้องที่ถอดเป็นข้อความ และสรุปโดย AI`} />
       <div className="view">
         {error && <p className="banner err">{error.message}</p>}
         <nav className="segtabs" aria-label="ประเภททรัพย์">
@@ -153,6 +167,12 @@ export default async function ResultsPage({ searchParams }: { searchParams: SP }
               <Link key={k} href={link({ range: k, id: "", from: "", to: "" })} className={`fchip ${range === k ? "on" : ""}`}>{label}</Link>
             ))}
           </div>
+          <form action="/results" className="date-custom" role="search">
+            {seg !== "all" && <input type="hidden" name="seg" value={seg} />}
+            <input name="q" defaultValue={search} placeholder="ค้นหารหัสทรัพย์ / เบอร์ / ชื่อคอนโด" aria-label="ค้นหารหัสทรัพย์ เบอร์ หรือชื่อคอนโด" style={{ minWidth: 240, padding: "6px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--surface)" }} />
+            <button className={`btn sm ${search ? "primary" : ""}`}>ค้นหา</button>
+            {search && <Link className="btn sm" href={link({ q: "", id: "" }).replace(/[?&](q|id)=(?=&|$)/g, "")}>ล้าง</Link>}
+          </form>
           <form action="/results" className="date-custom">
             {seg !== "all" && <input type="hidden" name="seg" value={seg} />}
             <input type="hidden" name="range" value="custom" />
