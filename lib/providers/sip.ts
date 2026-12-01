@@ -17,11 +17,12 @@ export const sipProvider: CallProvider = {
     if (!base || !process.env.VOICE_SECRET) throw new Error("ยังไม่ได้ตั้ง VOICE_SERVER_URL / VOICE_SECRET");
     const db = createAdminClient();
     const bucket = db.storage.from("script-audio");
-    const [{ data: rows }, playlist, condo, price] = await Promise.all([
+    const [{ data: rows }, playlist, condo, price, { data: st }] = await Promise.all([
       db.from("script_audio").select("step_key, path"),
       loadPlaylist(db),
       findCondoAudio(db, { condo: lead.condo, condo_id: lead.condo_id ?? null }),
       findPriceAudio(db, lead.rent),
+      db.from("settings").select("ai_faq, ai_faq_on").eq("id", 1).maybeSingle(),
     ]);
     const audio: Record<string, string> = {};
     // "01" = ท่อนทักทายแบบเดิม (ก่อนแบ่ง 3 ท่อน) ใช้แทนได้จนกว่าจะอัปโหลด 01-1 ถึง 01-3
@@ -38,6 +39,8 @@ export const sipProvider: CallProvider = {
         // รู้แล้วจากฟอร์ม (Pet : Yes/No) → บอทข้ามคำถามเลี้ยงสัตว์
         pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
         audio,
+        // ตอบคำถามนอกบท: ข้อมูลที่ทีมเขียนไว้ (หน้าบทโทร) + ข้อมูลห้องนี้ ให้ AI ใช้ตอบ
+        faq: st?.ai_faq_on ? { text: String(st.ai_faq ?? "").slice(0, 6000), condo: lead.condo ?? "", rent: lead.rent ?? null } : null,
         enabled: playlist.filter((p) => p.enabled).map((p) => p.key),
         titles: Object.fromEntries(Object.values(STEPS).map((s) => [s.key, s.text])),
         // ใส่ ?v=เวลาที่สร้าง → ถ้า "อ่านใหม่" หรืออัปโหลดทับ server เสียงจะโหลดไฟล์ใหม่ ไม่ใช้ของเก่าที่จำไว้

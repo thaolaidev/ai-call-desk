@@ -165,6 +165,7 @@ export async function POST(req: NextRequest) {
         ? `ผลจัดเป็น "ว่าง" แต่คำตอบ/สรุปบอกว่าไม่ว่าง${availText ? ` ("${availText}")` : ""} — ระบบเปลี่ยนเป็นไม่ว่าง ควรฟังเสียงซ้ำ`
         : conflict ? `ระหว่างสายได้ยินว่า "${liveOutcome}" แต่ฟังทั้งสายได้ "${fullOutcome}" — ควรฟังเสียงซ้ำ` : null,
       answer_text: answers.map((a) => a.text).filter(Boolean).join(" / "),
+      owner_questions: Array.isArray(live.owner_questions) && live.owner_questions.length ? live.owner_questions.map(String).join(" · ") : null, // คำถามนอกบทที่ AI ตอบไป
       owner_said: (availWords.at(-1) ?? availText) || null, // คำตอบเรื่องห้องว่างตามที่เจ้าของพูด → ขึ้นในหมายเหตุ
       transcript_full: full?.transcript ?? null,
     },

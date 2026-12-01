@@ -4,7 +4,7 @@ import { CHANGED_AT, STEPS, STEP_KEYS, yalecomName } from "@/lib/script";
 import { Top } from "@/components/Top";
 import { StepUpload } from "@/components/StepUpload";
 import { SaveButton } from "@/components/SaveButton";
-import { deleteStepAudio, savePlaylist } from "./actions";
+import { deleteStepAudio, saveFaq, savePlaylist } from "./actions";
 import { buildPlaybackList, loadPlaylist, WAIT_FILE } from "@/lib/playlist";
 
 export const dynamic = "force-dynamic";
@@ -13,9 +13,10 @@ type Row = { step_key: string; path: string; file_name: string | null; size_byte
 
 export default async function ScriptPage() {
   const sb = await createClient();
-  const [{ data, error }, { count: condoReady }] = await Promise.all([
+  const [{ data, error }, { count: condoReady }, { data: faq, error: faqErr }] = await Promise.all([
     sb.from("script_audio").select("*"),
     sb.from("condo_audio").select("condo", { count: "exact", head: true }).not("path", "is", null),
+    sb.from("settings").select("ai_faq, ai_faq_on").eq("id", 1).maybeSingle(),
   ]);
   const rows = new Map<string, Row>(((data ?? []) as Row[]).map((r) => [r.step_key, r]));
   const playlist = await loadPlaylist(sb);
@@ -63,6 +64,21 @@ export default async function ScriptPage() {
       </Top>
       <div className="view">
         {error && <p className="banner err">{error.message} · ให้รัน update_0008_script_audio.sql ใน Supabase ก่อน</p>}
+
+        <form className="card" action={saveFaq} style={{ marginBottom: 18 }}>
+          <div className="card-h">
+            <h2>ตอบคำถามนอกบท (AI)</h2>
+            <label className="toggle small"><input type="checkbox" name="ai_faq_on" defaultChecked={!!faq?.ai_faq_on} disabled={!!faqErr} />เปิดใช้</label>
+          </div>
+          <div className="card-b" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {faqErr && <p className="banner err">ให้รัน update_0020_faq.sql ใน Supabase ก่อน</p>}
+            <p className="hint">เจ้าของถามเรื่องที่ไม่อยู่ในบท (เช่น ลูกค้าทำงานอะไร จะมาดูวันไหน คิดค่าคอมไหม) → AI ตอบสั้นๆ จากข้อมูลด้านล่างเท่านั้น ด้วยเสียง Botnoi แล้วถามข้อเดิมต่อ · ไม่มีข้อมูลเรื่องนั้น → ตอบว่าแอดมินจะติดต่อกลับไปแจ้ง · ตอบได้ไม่เกิน 2 ครั้งต่อสาย · เจ้าของรอฟังคำตอบประมาณ 2–4 วินาที</p>
+            <textarea name="ai_faq" defaultValue={faq?.ai_faq ?? ""} rows={12} disabled={!!faqErr}
+              placeholder={"ตัวอย่าง\nบริษัท: เท่าไหร่ดอทคอม เป็นเอเจนต์หาผู้เช่าคอนโด\nลูกค้า: ทำงานบริษัท สัญญา 1 ปี เข้าอยู่ได้ภายในเดือนนี้\nค่าคอม: ตามมาตรฐาน 1 เดือนสำหรับสัญญา 1 ปี (เก็บเมื่อทำสัญญาสำเร็จ)\nนัดดูห้อง: แอดมินจะโทรนัดวันเวลาอีกครั้ง\nห้ามตอบ: ห้ามต่อราคาแทนเจ้าของ ห้ามรับปากวันทำสัญญา"}
+              style={{ width: "100%", padding: 10, border: "1px solid var(--line)", borderRadius: 8, background: "var(--surface)", fontFamily: "inherit", fontSize: 14, lineHeight: 1.6 }} />
+            <div><SaveButton className="btn primary" /></div>
+          </div>
+        </form>
 
         <form className="card" action={savePlaylist} style={{ marginBottom: 18 }}>
           <div className="card-h">

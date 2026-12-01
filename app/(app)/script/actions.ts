@@ -53,6 +53,17 @@ export async function deleteStepAudio(formData: FormData) {
   revalidatePath("/script");
 }
 
+/** ข้อมูลให้ AI ตอบคำถามนอกบท + เปิด/ปิด */
+export async function saveFaq(formData: FormData) {
+  const sb = await createClient();
+  const { error } = await sb.from("settings").update({
+    ai_faq: String(formData.get("ai_faq") ?? "").slice(0, 6000),
+    ai_faq_on: formData.get("ai_faq_on") === "on",
+  }).eq("id", 1);
+  if (error) throw new Error(`${error.message} · ให้รัน update_0020_faq.sql ใน Supabase ก่อน`);
+  revalidatePath("/script");
+}
+
 /** บันทึกว่าท่อนไหนเล่นในสาย (เวลารอคำตอบกำหนดตายตัวในระบบ: 3 วินาที) */
 export async function savePlaylist(formData: FormData) {
   const sb = await createClient();

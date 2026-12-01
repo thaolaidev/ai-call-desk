@@ -88,8 +88,10 @@ export function buildResultPayload(call: any, lead: any, sentAt = new Date().toI
   const prevPrice = Number(a.prev_rent ?? lead?.rent) || 0;
   // คำที่เจ้าของตอบเรื่องห้องว่าง (ตามที่ได้ยิน) → ขึ้นในหมายเหตุทุกครั้ง ทีมจะได้เห็นว่าเจ้าของพูดว่าอะไร
   const said = typeof a.owner_said === "string" && a.owner_said.trim() ? `เจ้าของตอบว่า "${a.owner_said.trim().slice(0, 60)}"` : "";
+  const asked = typeof a.owner_questions === "string" && a.owner_questions ? `เจ้าของถาม "${a.owner_questions.slice(0, 80)}" (AI ตอบแล้ว)` : "";
   const addOn = [
     said,
+    asked,
     call.outcome === "avail" && willRetry ? "AI จะโทรถามเรื่องต่างชาติอีกครั้ง" : "",
     // ราคาเปลี่ยน → บอกในหมายเหตุเสมอ (สรุปของ AI อาจไม่ได้พูดถึง)
     newPrice && newPrice !== prevPrice ? `ราคาใหม่ ${fmt(newPrice)}${prevPrice ? ` (เดิม ${fmt(prevPrice)})` : ""}` : "",

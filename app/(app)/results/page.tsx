@@ -7,29 +7,12 @@ import { fmtDateTime, fmtDur, fmtTime } from "@/lib/time";
 import { Top } from "@/components/Top";
 import { Pill } from "@/components/Pill";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { rangeOf, ymdBKK } from "@/lib/range";
 
 export const dynamic = "force-dynamic";
 type SP = Promise<{ outcome?: string; id?: string; seg?: string; range?: string; from?: string; to?: string; q?: string }>;
 const SEG_TABS = [["all", "ทั้งหมด"], ["new", "Check ทรัพย์ใหม่"], ["old", "Check สถานะห้อง"]] as const;
 const RANGES = [["today", "วันนี้"], ["yesterday", "เมื่อวาน"], ["7d", "7 วัน"], ["30d", "30 วัน"], ["all", "ทั้งหมด"]] as const;
-const DAY = 24 * 3600_000;
-const ymdBKK = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-const startBKK = (ymd: string) => new Date(`${ymd}T00:00:00+07:00`);
-/** ช่วงวันที่ตามตัวกรอง → [from, to) เป็น ISO (null = ไม่จำกัด) */
-function rangeOf(range: string, from?: string, to?: string): { from: string | null; to: string | null; label: string } {
-  const today = startBKK(ymdBKK(new Date()));
-  const ok = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
-  if (range === "custom" && (ok(from) || ok(to))) {
-    const f = ok(from) ? startBKK(from!) : null;
-    const t2 = ok(to) ? new Date(startBKK(to!).getTime() + DAY) : null;
-    return { from: f?.toISOString() ?? null, to: t2?.toISOString() ?? null, label: `${from ?? "…"} ถึง ${to ?? "…"}` };
-  }
-  if (range === "yesterday") return { from: new Date(today.getTime() - DAY).toISOString(), to: today.toISOString(), label: "เมื่อวาน" };
-  if (range === "7d") return { from: new Date(today.getTime() - 6 * DAY).toISOString(), to: null, label: "7 วันล่าสุด" };
-  if (range === "30d") return { from: new Date(today.getTime() - 29 * DAY).toISOString(), to: null, label: "30 วันล่าสุด" };
-  if (range === "all") return { from: null, to: null, label: "ทั้งหมด" };
-  return { from: today.toISOString(), to: null, label: "วันนี้" };
-}
 const NOT_REACHED = ["noanswer", "invalid"];
 const SYNC_LABEL: Record<string, string> = { sent: "ยิงกลับ VPS แล้ว", pending: "รอยิงกลับ VPS", failed: "ยิงกลับ VPS ไม่สำเร็จ", skipped: "ไม่ต้องยิงกลับ" };
 
@@ -151,7 +134,9 @@ export default async function ResultsPage({ searchParams }: { searchParams: SP }
 
   return (
     <>
-      <Top title="ผลการโทร" sub={search ? `ค้นหา "${search}" · ทุกวันที่ · รายการด้านล่างเฉพาะสายที่ตรง` : `${rg.label} · บทสนทนากับเจ้าของห้องที่ถอดเป็นข้อความ และสรุปโดย AI`} />
+      <Top title="ผลการโทร" sub={search ? `ค้นหา "${search}" · ทุกวันที่ · รายการด้านล่างเฉพาะสายที่ตรง` : `${rg.label} · บทสนทนากับเจ้าของห้องที่ถอดเป็นข้อความ และสรุปโดย AI`} >
+        <a className="btn" href={`/api/results/export?${new URLSearchParams({ range, ...(range === "custom" && sp.from ? { from: sp.from } : {}), ...(range === "custom" && sp.to ? { to: sp.to } : {}), ...(seg !== "all" ? { seg } : {}) })}`}>ดาวน์โหลดบทสนทนา (Excel)</a>
+      </Top>
       <div className="view">
         {error && <p className="banner err">{error.message}</p>}
         <nav className="segtabs" aria-label="ประเภททรัพย์">
