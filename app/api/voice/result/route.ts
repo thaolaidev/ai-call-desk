@@ -68,8 +68,17 @@ export async function POST(req: NextRequest) {
       transcript: [{ role: "system", text: `ถอดเสียงไม่ได้: ${sttError.slice(0, 160)}` }],
       analysis: { call_kind: "error", system_error: sttError.slice(0, 300) },
     });
-    await db.from("call_rooms").update({ chat_mode: "queue" }).eq("chat_mode", "auto");
-    return NextResponse.json({ ok: true, note: "stt error · rooms paused" });
+    // พักห้องโทรเฉพาะปัญหาจริง: เครดิตหมด/คีย์ใช้ไม่ได้ (ทุกสายจะพังเหมือนกัน) หรือถอดเสียงพลาดติดกัน 3 สายใน 15 นาที
+    // ขัดข้องครั้งเดียว (Gemini ตอบช้า/ล่มชั่วคราว) → โทรต่อตามปกติ ห้องนั้นโทรใหม่ใน 30 นาที
+    const hard = /Gemini 40[1-3]|credits|billing|API key|GEMINI_API_KEY/i.test(sttError);
+    let pause = hard;
+    if (!pause) {
+      const { count } = await db.from("calls").select("id", { count: "exact", head: true })
+        .eq("ended_reason", "answered (sip) · stt error").gte("ended_at", new Date(Date.now() - 15 * 60_000).toISOString());
+      pause = (count ?? 0) >= 3;
+    }
+    if (pause) await db.from("call_rooms").update({ chat_mode: "queue" }).eq("chat_mode", "auto");
+    return NextResponse.json({ ok: true, note: pause ? "stt error · rooms paused" : "stt error · retry later" });
   }
 
   // เก็บไฟล์เสียงทั้งสาย + ให้ AI สรุปละเอียดอีกรอบ (คำตอบรายข้อจากระหว่างสายใช้เป็นหลัก)
