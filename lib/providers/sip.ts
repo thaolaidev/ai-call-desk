@@ -22,8 +22,15 @@ export const sipProvider: CallProvider = {
       loadPlaylist(db),
       findCondoAudio(db, { condo: lead.condo, condo_id: lead.condo_id ?? null }),
       findPriceAudio(db, lead.rent),
-      db.from("settings").select("ai_faq, ai_faq_on").eq("id", 1).maybeSingle(),
+      db.from("settings").select("ai_faq, ai_faq_on, ai_live_on, ai_live_phones").eq("id", 1).maybeSingle(),
     ]);
+    // โหมดคุยสด: เปิดแล้ว และ (ไม่ได้จำกัดเบอร์ หรือเบอร์นี้อยู่ในรายการทดลอง)
+    const digits = (x: string) => String(x ?? "").replace(/\D/g, "");
+    const livePhones = String((st as any)?.ai_live_phones ?? "").split(/[\s,;]+/).map(digits).filter((x) => x.length >= 9);
+    const useLive = !!(st as any)?.ai_live_on && (!livePhones.length || livePhones.includes(digits(lead.phone)));
+    const { data: phraseRows } = useLive
+      ? await db.from("tts_phrases").select("text").order("uses", { ascending: false }).limit(120)
+      : { data: null };
     const audio: Record<string, string> = {};
     // "01" = ท่อนทักทายแบบเดิม (ก่อนแบ่ง 3 ท่อน) ใช้แทนได้จนกว่าจะอัปโหลด 01-1 ถึง 01-3
     for (const r of rows ?? []) if (STEPS[r.step_key] || r.step_key === "01") audio[r.step_key] = bucket.getPublicUrl(r.path).data.publicUrl;
@@ -40,7 +47,16 @@ export const sipProvider: CallProvider = {
         pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
         audio,
         // ตอบคำถามนอกบท: ข้อมูลที่ทีมเขียนไว้ (หน้าบทโทร) + ข้อมูลห้องนี้ ให้ AI ใช้ตอบ
-        faq: st?.ai_faq_on ? { text: String(st.ai_faq ?? "").slice(0, 6000), condo: lead.condo ?? "", rent: lead.rent ?? null } : null,
+        faq: st?.ai_faq_on ? { text: String(st.ai_faq ?? "").slice(0, 6000), customer: (lead as any).customer_note ?? null, condo: lead.condo ?? "", rent: lead.rent ?? null } : null,
+        // โหมดคุยสด (null = ใช้บทตายตัวตามเดิม) · knowledge = ข้อมูลเดียวกับกล่องตอบคำถามนอกบท
+        live: useLive ? {
+          condo: lead.condo ?? "", condo_say: (condo as any)?.tts_text ?? null, rent: lead.rent ?? null,
+          segment: lead.segment ?? null, short: false,
+          pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
+          knowledge: String((st as any)?.ai_faq ?? "").slice(0, 6000),
+          customer: (lead as any).customer_note ?? null,
+          phrases: (phraseRows ?? []).map((r: any) => String(r.text)),
+        } : null,
         enabled: playlist.filter((p) => p.enabled).map((p) => p.key),
         titles: Object.fromEntries(Object.values(STEPS).map((s) => [s.key, s.text])),
         // ใส่ ?v=เวลาที่สร้าง → ถ้า "อ่านใหม่" หรืออัปโหลดทับ server เสียงจะโหลดไฟล์ใหม่ ไม่ใช้ของเก่าที่จำไว้

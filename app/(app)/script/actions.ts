@@ -64,6 +64,18 @@ export async function saveFaq(formData: FormData) {
   revalidatePath("/script");
 }
 
+/** โหมดคุยสด: เปิด/ปิด + เบอร์ทดลอง (ว่าง = ทุกสาย) */
+export async function saveLive(formData: FormData) {
+  const sb = await createClient();
+  const phones = String(formData.get("ai_live_phones") ?? "").split(/[\s,;]+/).map((x) => x.replace(/\D/g, "")).filter((x) => x.length >= 9);
+  const { error } = await sb.from("settings").update({
+    ai_live_on: formData.get("ai_live_on") === "on",
+    ai_live_phones: phones.join(", "),
+  }).eq("id", 1);
+  if (error) throw new Error(`${error.message} · ให้รัน update_0021_live.sql ใน Supabase ก่อน`);
+  revalidatePath("/script");
+}
+
 /** บันทึกว่าท่อนไหนเล่นในสาย (เวลารอคำตอบกำหนดตายตัวในระบบ: 3 วินาที) */
 export async function savePlaylist(formData: FormData) {
   const sb = await createClient();

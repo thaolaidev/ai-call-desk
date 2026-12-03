@@ -94,12 +94,24 @@ export async function callNow(formData: FormData) {
   redirect("/calling?saved=" + encodeURIComponent(d.started ? "เริ่มโทรซ้ำแล้ว" : `เลื่อนมาโทรรอบถัดไปแล้ว${d.waiting ? ` · ${d.waiting}` : ""}`));
 }
 
+/** ข้อมูลลูกค้าของห้องนี้ (AI ใช้ตอบเจ้าของคู่กับข้อมูลกลางในหน้าบทโทร) */
+export async function saveCustomerNote(formData: FormData) {
+  const id = String(formData.get("id") ?? "");
+  const note = String(formData.get("customer_note") ?? "").trim().slice(0, 500) || null;
+  const supabase = await createClient();
+  const { error } = await supabase.from("leads").update({ customer_note: note }).eq("id", id);
+  if (error) redirect("/calling?err=" + encodeURIComponent(`${error.message} · ให้รัน update_0021_live.sql ก่อน`));
+  revalidatePath("/calling");
+  redirect("/calling?saved=" + encodeURIComponent("บันทึกข้อมูลลูกค้าแล้ว"));
+}
+
 /** เพิ่มห้องโทรเองจากหน้าห้องโทร (เบอร์ + ชื่อคอนโด + ราคา) → เข้าคิวของห้องนั้นเหมือนส่งมาจากแชท แล้วโทรทันทีถ้าห้องเปิดโทรทันที */
 export async function addCallNow(formData: FormData) {
   const segment = formData.get("segment") === "old" ? "old" : "new";
   const phone = normalizePhone(String(formData.get("phone") ?? ""));
   const condo = String(formData.get("condo") ?? "").trim();
   const rent = Number(String(formData.get("rent") ?? "").replace(/[^\d]/g, "")) || null;
+  const customer = String(formData.get("customer_note") ?? "").trim().slice(0, 500) || null;
   if (phone.replace(/\D/g, "").length < 9 || !condo) redirect("/calling?err=" + encodeURIComponent("ใส่เบอร์และชื่อคอนโดให้ครบ"));
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getUser();
@@ -109,7 +121,7 @@ export async function addCallNow(formData: FormData) {
   const ing = await ingestLeads(db, [{ phone, condo, rent, source: "เพิ่มเอง", segment, queue: true }]);
   if (ing.skipped.length) redirect("/calling?err=" + encodeURIComponent(ing.skipped[0].reason));
   const { error } = await db.from("leads")
-    .update({ segment, chat_requested_at: new Date().toISOString(), chat_requested_by: auth?.user?.email?.split("@")[0] ?? "เพิ่มเอง", attempts: 0, next_call_at: null })
+    .update({ segment, chat_requested_at: new Date().toISOString(), chat_requested_by: auth?.user?.email?.split("@")[0] ?? "เพิ่มเอง", attempts: 0, next_call_at: null, ...(customer ? { customer_note: customer } : {}) })
     .eq("phone", phone).ilike("condo", condo).eq("status", "queued");
   if (error) redirect("/calling?err=" + encodeURIComponent(error.message));
   const d = await dispatchChat(db, undefined, segment).catch(() => ({ started: 0, waiting: undefined as string | undefined }));

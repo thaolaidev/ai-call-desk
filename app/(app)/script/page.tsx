@@ -4,7 +4,7 @@ import { CHANGED_AT, STEPS, STEP_KEYS, yalecomName } from "@/lib/script";
 import { Top } from "@/components/Top";
 import { StepUpload } from "@/components/StepUpload";
 import { SaveButton } from "@/components/SaveButton";
-import { deleteStepAudio, saveFaq, savePlaylist } from "./actions";
+import { deleteStepAudio, saveFaq, saveLive, savePlaylist } from "./actions";
 import { buildPlaybackList, loadPlaylist, WAIT_FILE } from "@/lib/playlist";
 
 export const dynamic = "force-dynamic";
@@ -13,10 +13,12 @@ type Row = { step_key: string; path: string; file_name: string | null; size_byte
 
 export default async function ScriptPage() {
   const sb = await createClient();
-  const [{ data, error }, { count: condoReady }, { data: faq, error: faqErr }] = await Promise.all([
+  const [{ data, error }, { count: condoReady }, { data: faq, error: faqErr }, { data: liveSet, error: liveErr }, { data: phrases, count: phraseCount }] = await Promise.all([
     sb.from("script_audio").select("*"),
     sb.from("condo_audio").select("condo", { count: "exact", head: true }).not("path", "is", null),
     sb.from("settings").select("ai_faq, ai_faq_on").eq("id", 1).maybeSingle(),
+    sb.from("settings").select("ai_live_on, ai_live_phones").eq("id", 1).maybeSingle(),
+    sb.from("tts_phrases").select("text, path, uses", { count: "exact" }).order("uses", { ascending: false }).limit(40),
   ]);
   const rows = new Map<string, Row>(((data ?? []) as Row[]).map((r) => [r.step_key, r]));
   const playlist = await loadPlaylist(sb);
@@ -77,6 +79,35 @@ export default async function ScriptPage() {
               placeholder={"ตัวอย่าง\nบริษัท: เท่าไหร่ดอทคอม เป็นเอเจนต์หาผู้เช่าคอนโด\nลูกค้า: ทำงานบริษัท สัญญา 1 ปี เข้าอยู่ได้ภายในเดือนนี้\nค่าคอม: ตามมาตรฐาน 1 เดือนสำหรับสัญญา 1 ปี (เก็บเมื่อทำสัญญาสำเร็จ)\nนัดดูห้อง: แอดมินจะโทรนัดวันเวลาอีกครั้ง\nห้ามตอบ: ห้ามต่อราคาแทนเจ้าของ ห้ามรับปากวันทำสัญญา"}
               style={{ width: "100%", padding: 10, border: "1px solid var(--line)", borderRadius: 8, background: "var(--surface)", fontFamily: "inherit", fontSize: 14, lineHeight: 1.6 }} />
             <div><SaveButton className="btn primary" /></div>
+          </div>
+        </form>
+
+        <form className="card" action={saveLive} style={{ marginBottom: 18 }}>
+          <div className="card-h">
+            <h2>โหมดคุยสด (ทดลอง)</h2>
+            <label className="toggle small"><input type="checkbox" name="ai_live_on" defaultChecked={!!liveSet?.ai_live_on} disabled={!!liveErr} />เปิดใช้</label>
+          </div>
+          <div className="card-b" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {liveErr && <p className="banner err">ให้รัน update_0021_live.sql ใน Supabase ก่อน</p>}
+            <p className="hint">ทักทายและถามห้องว่างด้วยเสียงที่อัดไว้ จากนั้น AI คิดคำพูดเองทั้งสาย (ถามห้องว่าง → พร้อมเข้าอยู่ → ราคา → สัตว์เลี้ยง → ต่างชาติ และตอบคำถามจากข้อมูลในกล่อง “ตอบคำถามนอกบท”) พูดด้วยเสียง Botnoi · ประโยคที่เคยแปลงเสียงแล้วเก็บไว้ใช้ซ้ำ ไม่เสียพอยต์ซ้ำ · เจ้าของรอฟังประมาณ 2–4 วินาทีต่อตา (ประโยคที่มีในคลังเร็วกว่า)</p>
+            <label className="hint" htmlFor="ai_live_phones">เบอร์ทดลอง: ใส่เบอร์ทีมงาน (คั่นด้วยเว้นวรรคหรือจุลภาค) → ใช้โหมดคุยสดเฉพาะเบอร์เหล่านี้ · เว้นว่าง = ทุกสาย</label>
+            <input id="ai_live_phones" name="ai_live_phones" defaultValue={liveSet?.ai_live_phones ?? ""} placeholder="0812345678, 0898765432" disabled={!!liveErr}
+              style={{ width: "100%", padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--surface)" }} />
+            <div><SaveButton className="btn primary" /></div>
+            {!liveErr && (
+              <details>
+                <summary className="hint">คลังประโยคที่แปลงเสียงแล้ว {phraseCount ?? 0} ประโยค (ใช้บ่อยสุด 40 อันดับ)</summary>
+                <table className="tbl" style={{ marginTop: 8 }}>
+                  <thead><tr><th>ประโยค</th><th style={{ width: 80 }}>ใช้ (ครั้ง)</th><th style={{ width: 220 }}>เสียง</th></tr></thead>
+                  <tbody>
+                    {(phrases ?? []).map((p: any) => (
+                      <tr key={p.text}><td>{p.text}</td><td className="mono">{p.uses}</td><td><audio controls preload="none" src={bucket.getPublicUrl(p.path).data.publicUrl} style={{ height: 28, width: 200 }} /></td></tr>
+                    ))}
+                    {!phrases?.length && <tr><td colSpan={3} className="hint">ยังไม่มี · จะเริ่มเก็บเมื่อมีสายในโหมดคุยสดหรือตอบคำถามนอกบท</td></tr>}
+                  </tbody>
+                </table>
+              </details>
+            )}
           </div>
         </form>
 

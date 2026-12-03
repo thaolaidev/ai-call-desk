@@ -218,12 +218,14 @@ async function recordOnce(s, name) {
     });
   } catch (err) { s.rec = null; release(`recording:${name}`); if (s.gone) return null; throw err; }
   const r = await done;
+  s.lastTalked = !!s.rec?.talked; // ระหว่างอัดช่วงนี้ ตรวจพบเสียงคนพูดไหม
   s.rec = null;
   if (r.hangup || s.gone) return null;
   return `${CFG.recDir}/${name}.wav`;
 }
 
-async function listen(s, kind, question) {
+/** อัดคำตอบของเจ้าของ 1 ครั้ง (รวมช่วงพูดสวน/พูดต่อ) → { file } | { intent: "silent" | "hangup" } */
+async function captureAnswer(s, kind) {
   if (s.gone) return { intent: "hangup" };
   const name = `ans-${s.callId}-${++s.turn}`;
   const recStart = Date.now();
@@ -231,12 +233,14 @@ async function listen(s, kind, question) {
   const overlapAt = s.talkStarts.find((t) => t >= s.qStart && t < recStart - 150);
   const first = await recordOnce(s, name);
   if (!first) return { intent: "hangup" };
+  let heardVoice = s.lastTalked || !!overlapAt;
   // เจ้าของเว้นจังหวะแล้วพูดต่อ → อัดต่ออีกช่วง แล้วรวมเป็นคำตอบเดียว (สูงสุด 3 ช่วง)
   const parts = [first];
   for (let i = 1; i <= 2 && s.talking && !s.gone; i++) {
     log(s.callId, kind, "owner continued, recording more");
     const more = await recordOnce(s, `${name}-c${i}`);
     if (!more) return { intent: "hangup" };
+    heardVoice = true;
     parts.push(more);
   }
   // ส่วนที่เจ้าของพูดสวนก่อนเริ่มอัด → ดึงจากไฟล์ rx มาต่อหน้าคำตอบ
@@ -254,6 +258,16 @@ async function listen(s, kind, question) {
   }
   const size = await stat(file).then((x) => x.size).catch(() => 0);
   if (size < 8000) return log(s.callId, kind, "no answer"), { intent: "silent", text: "" }; // < ~0.5 วินาที = ไม่ได้พูด
+  // ตรวจจับเสียงพูดเปิดอยู่ แต่ไม่พบเสียงคนพูดเลยตลอดช่วงอัด = เงียบ / เสียงรบกวน / เสียงบอทเอง
+  // ไม่ส่งไปถอดเสียง (AI ถอดเสียงเงียบแล้วเดาเป็นคำพูดได้ เช่น "ว่างค่ะ")
+  if (s.talkDetect && !heardVoice) return log(s.callId, kind, "no voice detected, treat as silent"), { intent: "silent", text: "" };
+  return { file };
+}
+
+async function listen(s, kind, question) {
+  const cap = await captureAnswer(s, kind);
+  if (!cap.file) return cap;
+  const file = cap.file;
   const [a] = await Promise.all([understand(kind, question, await readFile(file)), s.on("ack") ? play(s, s.snd.ack) : null]);
   s.answers.push({ step: kind, question, ...a });
   log(s.callId, kind, JSON.stringify(a));
@@ -289,8 +303,21 @@ function checkText(kind, text, intent) {
   const re = NEG[kind];
   // ห้องว่างไหม: ถ้าข้อความบอกชัดว่ามีผู้เช่าแล้ว/ไม่ว่าง แต่ AI ตีเป็น "ฟังไม่ชัด" หรือถามกลับ → ถือว่าไม่ว่าง
   if (kind === "avail" && re && ["unclear", "ask_price", "ask_condo"].includes(intent) && re.test(text.replace(/\s+/g, "")) && !/ยังว่าง|ว่างอยู่|ว่างค่ะ|ว่างครับ/.test(text.replace(/\s+/g, ""))) return "no";
+  // คำถามใช่/ไม่ใช่ ตอบแค่ "ครับ" "ค่ะ" "ใช่" = ใช่ (เช่น ห้องยังว่างอยู่ไหมคะ → "ครับ" = ว่าง)
+  if (YESNO_KINDS.has(kind) && intent !== "yes" && ACK_ONLY.test(String(text ?? "").trim())) return "yes";
+  // ห้องว่างไหม: ได้ยินคำว่า "ว่าง" ชัดๆ (ไม่มีคำปฏิเสธ) แต่ AI ตีเป็นฟังไม่ชัด → ถือว่าว่าง แล้วถามข้อถัดไปต่อ
+  if (kind === "avail" && ["unclear", "silent"].includes(intent) && saysAvail(text)) return "yes";
   if (!re || intent !== "yes") return intent;
   return re.test(text.replace(/\s+/g, "")) ? "no" : intent;
+}
+const YESNO_KINDS = new Set(["avail", "ready", "price", "pet", "pet_kind", "foreign", "profile"]);
+/** ตอบรับสั้นๆ อย่างเดียว เช่น "ครับ" "ค่ะ" "ใช่ครับ" "อือ" "โอเค" */
+const ACK_ONLY = /^(?:(?:ครับ|คับ|ค่ะ|คะ|ค่า|ข่า|ใช่|ถูกต้อง|ถูก|อือ|อืม|อื้อ|ฮะ|ฮับ|จ้ะ|จ้า|จ่ะ|โอเค|ok|okay|yes|ผม|ๆ)[\s,.!ๆ]*)+$/i;
+/** ข้อความบอกว่าห้องว่าง เช่น "ว่างค่ะ" "ยังว่างอยู่" "ห้องว่างนะ" (ไม่นับ "ไม่ว่าง" "ไม่ได้ว่าง" "ว่างแล้วแต่มีคนจอง") */
+function saysAvail(text) {
+  const t = String(text ?? "").replace(/\s+/g, "");
+  if (!t || NEG.avail.test(t)) return false;
+  return /ว่าง/.test(t.replace(/(ยัง)?ไม่(ได้)?ว่าง|ว่างไม่/g, ""));
 }
 
 // สัญชาติที่เจ้าของอาจไม่รับเป็นบางชาติ
@@ -331,6 +358,14 @@ function askedWhoText(text) {
 }
 const askedWho = (a) => !!a?.asks_who || askedWhoText(a?.text);
 
+/** เจ้าของขอให้รอ เช่น "แป๊บนะคะ" "เดี๋ยวนะ" "รอสักครู่" (ยังไม่ได้ตอบ · ไม่ใช่ "เดี๋ยวโทรกลับ") */
+function holdText(text) {
+  const s = String(text ?? "").replace(/\s+/g, "");
+  if (/โทรกลับ|โทรมาใหม่|ไว้ค่อย|ไม่สะดวก|ติดธุระ/.test(s)) return false;
+  return /แป[๊้]?[บป]|เดี๋ยว(นะ|ก่อน|ๆ|สักครู่|แป)|รอ(สัก)?(ครู่|แป|เดี๋ยว|ก่อน)|สักครู่|ขอ(เวลา|เช็ก|เช็ค|ดู)(ก่อน|แป|สักครู่)?|ถือสาย/.test(s);
+}
+const asksHold = (a) => !!a && !["yes", "no", "callback", "dnc", "wrong"].includes(a.intent) && (!!a.asks_hold || holdText(a.text));
+
 /** เจ้าของถามกลับเรื่องราคา เช่น "ราคาเท่าไหร่" "ราคาที่ดูไว้" "กี่บาท" (ไม่นับคำว่า เท่าไหร่ดอทคอม) */
 function askedPriceText(text) {
   const s = String(text ?? "").replace(/\s+/g, "").replace(/เท่าไหร่ดอทคอม|เท่าไรดอทคอม/g, "");
@@ -348,8 +383,8 @@ async function understand(kind, question, wav) {
   if (!CFG.geminiKey) return { intent: "unclear", text: "", error: "no GEMINI_API_KEY" };
   const prompt =
     `เสียงนี้คือคำตอบของเจ้าของห้องคอนโด (ภาษาไทย ทางโทรศัพท์) ต่อคำถาม "${question}"\n` +
-    `${KINDS[kind]}\nasks_who = true ถ้าเจ้าของถามว่าใครโทรมา/เป็นใคร/โทรจากไหน/เป็น AI หรือเปล่า (ยังไม่ได้ตอบคำถาม)\nขั้นตอน: ถอดคำพูดของเจ้าของเป็นข้อความ (text) ให้ตรงทุกคำก่อน แล้วตัดสิน intent จาก text นั้น intent ต้องไม่ขัดกับ text · ห้ามเดา ถ้าฟังไม่ออกให้ unclear\n` +
-    'ตอบ JSON เท่านั้น: {"text": string, "intent": string, "confidence": number (0-1), "available_from": string|null, "owner_price": number|null, "asks_nationality": boolean, "asks_price": boolean, "asks_condo": boolean, "asks_who": boolean, "excluded_nationalities": string[]|null}';
+    `${KINDS[kind]}\nasks_who = true ถ้าเจ้าของถามว่าใครโทรมา/เป็นใคร/โทรจากไหน/เป็น AI หรือเปล่า (ยังไม่ได้ตอบคำถาม)\nasks_hold = true ถ้าเจ้าของขอให้รอสักครู่ เช่น "แป๊บนะ" "เดี๋ยวนะ" "รอสักครู่" "ขอเช็กก่อน" (ยังไม่ได้ตอบคำถาม · ไม่นับ "เดี๋ยวโทรกลับ")\nasks_other = true ถ้าเจ้าของถามคำถามอื่นที่ไม่ใช่เรื่องห้องว่าง/ราคา/คอนโดไหน/ใครโทร/ลูกค้าชาติไหน/ขอให้รอ (เช่น ลูกค้าทำงานอะไร จะมาดูวันไหน คิดค่าคอมไหม เช่ากี่ปี) และยังไม่ได้ตอบคำถามของเรา · question = คำถามนั้นสั้นๆ\nถ้าในเสียงไม่มีคนพูดชัดเจน (เงียบ เสียงรบกวน เสียงลม เสียงเพลง หรือเป็นเสียงผู้หญิงที่พูดบทถาม) ให้ text เป็น "" และ intent เป็น "silent" ห้ามเดาคำพูด\nขั้นตอน: ถอดคำพูดของเจ้าของเป็นข้อความ (text) ให้ตรงทุกคำก่อน แล้วตัดสิน intent จาก text นั้น intent ต้องไม่ขัดกับ text · ห้ามเดา ถ้าฟังไม่ออกให้ unclear\n` +
+    'ตอบ JSON เท่านั้น: {"text": string, "intent": string, "confidence": number (0-1), "available_from": string|null, "owner_price": number|null, "asks_nationality": boolean, "asks_price": boolean, "asks_condo": boolean, "asks_who": boolean, "asks_hold": boolean, "asks_other": boolean, "question": string|null, "excluded_nationalities": string[]|null}';
   try {
     const model = kind === "avail" ? CFG.geminiModelKey : CFG.geminiModel;
     // คิดน้อยที่สุดเพื่อให้ตอบเร็ว (3.8 Flash รับต่ำสุดแค่ "low", รุ่น Lite รับ "minimal")
@@ -363,7 +398,12 @@ async function understand(kind, question, wav) {
         generationConfig: { responseMimeType: "application/json", ...(withThinking ? { thinkingConfig: { thinkingLevel: level } } : {}) },
       }),
     });
-    let res = await call(!noThinking.has(model));
+    // Gemini ตอบช้าเกิน 8 วินาที / ล่มชั่วคราว (429, 5xx) → ลองใหม่อีก 1 ครั้งก่อน ไม่ให้สายพังเพราะสะดุดครั้งเดียว
+    let res = await call(!noThinking.has(model)).catch((e) => (e?.name === "TimeoutError" || /timeout|aborted/i.test(String(e?.message)) ? null : Promise.reject(e)));
+    if (!res || res.status === 429 || res.status >= 500) {
+      log(s.callId, kind, `gemini ${res ? res.status : "timeout"}, retrying once`);
+      res = await call(!noThinking.has(model));
+    }
     if (res.status === 400 && !noThinking.has(model)) {
       const t = await res.text().catch(() => "");
       if (/think/i.test(t)) { noThinking.add(model); res = await call(false); }
@@ -376,20 +416,90 @@ async function understand(kind, question, wav) {
     // ไม่มั่นใจ → ถือว่าฟังไม่ชัด ให้ถามซ้ำ
     const conf = Number(j.confidence);
     let intent = Number.isFinite(conf) && conf < 0.7 ? "unclear" : String(j.intent ?? "unclear");
+    // ไม่มีคำพูดให้ถอด (AI บอกว่าเงียบ หรือถอดได้ข้อความว่าง) = เจ้าของไม่ได้พูด ไม่ใช่ฟังไม่ชัด
+    if (String(j.intent) === "silent" || !String(j.text ?? "").trim()) intent = "silent";
     // กันผลขัดกันเอง: ข้อความที่ถอดได้บอกว่า "ไม่ว่าง/ไม่รับ" แต่ intent ออกมาเป็น yes → เชื่อข้อความ
     const fixed = checkText(kind, String(j.text ?? ""), intent);
     if (fixed !== intent) { log("intent fixed by text", kind, intent, "→", fixed, JSON.stringify(j.text)); intent = fixed; }
-    return { intent, confidence: Number.isFinite(conf) ? conf : null, heard: String(j.intent ?? ""), text: String(j.text ?? ""), available_from: j.available_from ?? null, owner_price: j.owner_price ?? null, asks_nationality: !!j.asks_nationality, asks_price: !!j.asks_price || askedPriceText(String(j.text ?? "")), asks_condo: !!j.asks_condo || askedCondoText(String(j.text ?? "")), asks_who: !!j.asks_who, excluded: excludedFrom(kind, String(j.text ?? ""), j.excluded_nationalities) };
+    return { intent, confidence: Number.isFinite(conf) ? conf : null, heard: String(j.intent ?? ""), text: String(j.text ?? ""), available_from: j.available_from ?? null, owner_price: j.owner_price ?? null, asks_nationality: !!j.asks_nationality, asks_price: !!j.asks_price || askedPriceText(String(j.text ?? "")), asks_condo: !!j.asks_condo || askedCondoText(String(j.text ?? "")), asks_who: !!j.asks_who, asks_hold: !!j.asks_hold, asks_other: !!j.asks_other, question: j.question ? String(j.question).slice(0, 200) : null, excluded: excludedFrom(kind, String(j.text ?? ""), j.excluded_nationalities) };
   } catch (err) {
     return { intent: "unclear", text: "", error: err.message };
   }
 }
 
+// ---------- ตัวตนของ AI (ใช้ทั้งตอบคำถามนอกบทและโหมดคุยสด) ----------
+const PERSONA =
+  "คุณคือ AI เอเจนต์ผู้หญิงของ เท่าไหร่ดอทคอม (Thaolai.com) เอเจนซี่ปล่อยเช่าอสังหาริมทรัพย์ เป็นผู้เชี่ยวชาญ รอบรู้เรื่องอสังหาฯ การเช่าคอนโด สัญญาเช่า เงินประกัน การดูแลห้อง และตลาดเช่า " +
+  "พูดอย่างมืออาชีพ มั่นใจ เป็นมิตร และน่าเชื่อถือ";
+const PERSONA_RULES =
+  "ข้อมูลของบริษัท ลูกค้า ราคา ค่าคอม และเงื่อนไข: ใช้จากข้อมูลที่ให้เท่านั้น ห้ามแต่งเพิ่ม · " +
+  "ความรู้อสังหาฯ ทั่วไป (เช่น ธรรมเนียมเงินประกัน 2 เดือน ค่าเช่าล่วงหน้า 1 เดือน สัญญา 1 ปี การตรวจห้องก่อนเข้าอยู่) ตอบได้สั้นๆ ว่าเป็นธรรมเนียมทั่วไป ไม่รับรองทางกฎหมาย · " +
+  "ห้ามรับปาก ห้ามต่อราคาแทนเจ้าของ ห้ามนัดวันเวลาเอง";
+
+// ---------- ตอบคำถามนอกบท (ข้อมูลที่ทีมเขียนไว้ในหน้าบทโทร) ----------
+const FAQ_FALLBACK = "เรื่องนี้เดี๋ยวแอดมินจะติดต่อกลับไปแจ้งรายละเอียดนะคะ";
+/** ให้ Gemini คิดคำตอบสั้นๆ จากข้อมูลที่ให้เท่านั้น · ไม่มีข้อมูล = ประโยคสำรอง */
+async function faqReply(s, question, heard) {
+  if (!CFG.geminiKey || !s.faq) return null;
+  const f = s.faq;
+  const prompt =
+    `${PERSONA} · ตอนนี้กำลังโทรถามเจ้าของห้องคอนโด ${f.condo || ""}${f.rent ? ` (ราคาประกาศ ${f.rent} บาท/เดือน)` : ""} ว่าห้องยังว่างไหม เพราะมีลูกค้าสนใจจะนัดชมห้อง\n` +
+    `เจ้าของถามว่า: "${question || heard}"\n` +
+    `ข้อมูลที่ตอบได้ (ตอบจากข้อมูลนี้เท่านั้น):\n${f.text || "(ไม่มี)"}\n${f.customer ? `ข้อมูลลูกค้าของห้องนี้: ${f.customer}\n` : ""}\n` +
+    `กติกา: ${PERSONA_RULES} · ตอบเป็นภาษาไทยพูด สุภาพ ลงท้าย "ค่ะ" กระชับ 1–2 ประโยค (ถามว่าทำไมต้องฝากกับเรา/บริษัทน่าเชื่อถือไหม ตอบได้ถึง 3 ประโยค) ไม่เกิน 220 ตัวอักษร ห้ามถามกลับ · ` +
+    `ถ้าเป็นเรื่องเฉพาะของบริษัท/ลูกค้าที่ข้อมูลข้างบนไม่มี ให้ตอบว่า "${FAQ_FALLBACK}"\nตอบ JSON เท่านั้น: {"reply": string}`;
+  try {
+    const model = CFG.geminiModelKey;
+    const res = await fetch(`${CFG.geminiUrl}/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": CFG.geminiKey },
+      signal: AbortSignal.timeout(6000),
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", ...(noThinking.has(model) ? {} : { thinkingConfig: { thinkingLevel: "low" } }) } }),
+    });
+    if (!res.ok) throw new Error(`Gemini ${res.status}`);
+    const body = await res.json();
+    const t = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "{}";
+    const reply = String(JSON.parse(t.replace(/^```json\s*|\s*```$/g, "")).reply ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+    return reply || FAQ_FALLBACK;
+  } catch (err) { log(s.callId, "faq reply error", err.message); return null; }
+}
+/** ให้เว็บสร้างเสียง Botnoi ของประโยคนี้ (ประโยคเดิมใช้ไฟล์เดิม) แล้วเตรียมไฟล์ให้ Asterisk เล่น */
+async function sayText(s, text) {
+  if (!CFG.resultUrl || !CFG.secret) return null;
+  try {
+    const res = await fetch(new URL("/api/voice/say", CFG.resultUrl).toString(), {
+      method: "POST", headers: { "Content-Type": "application/json", "x-voice-secret": CFG.secret },
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(12_000),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.url) throw new Error(j.error || `HTTP ${res.status}`);
+    return await prepare(j.url);
+  } catch (err) { log(s.callId, "say error", err.message); return null; }
+}
+
 // ---------- บทโทร (แยกทางตามคำตอบ) ----------
 async function runFlow(s) {
+  if (s.liveCfg) return runLiveFlow(s); // โหมดคุยสด (เปิดในหน้าบทโทร) — ไม่เข้าบทตายตัวด้านล่าง
   const P = (k) => (s.on(k) ? play(s, s.snd[k]) : null);
   const L = (kind, _step, q) => listen(s, kind, q); // ไม่พูด 2 วินาที = ไม่ตอบ · พูดแล้วเงียบ 1 วินาที = ตอบจบ
   const Q = (k) => s.title[k] ?? k;
+  const snd = (k) => s.snd[k] ?? null; // ท่อนสัญชาติ/อธิบายกฎ: เล่นเมื่อมีไฟล์เสียง
+  const bye = () => (s.on("09") ? P("09") : P("02B")); // "ขอบคุณค่ะ" (ไม่มีไฟล์ 09 → ใช้ 02B)
+  const askedNat = (a) => a.intent === "ask" || !!a.asks_nationality || /ชาติ(ไหน|อะไร)|สัญชาติ|ประเทศไหน|คนที่ไหน|คนชาติ|ลูกค้า(เป็น)?คน(ไทย|ต่าง)/.test(String(a.text ?? "").replace(/\s+/g, ""));
+  // เจ้าของถามว่าผู้เช่าชาติไหน → บอกสัญชาติ (มีชุด A และ B สุ่มเลือก 1 ชุด) · ถามได้ทุกขั้น ไม่ใช่แค่ตอนถามเรื่องต่างชาติ
+  let natTold = false;
+  const tellNationality = async () => {
+    if (natTold) return;
+    natTold = true;
+    // ไม่บอกชุดสัญชาติที่เจ้าของไม่รับ (เช่น ไม่รับเกาหลี → ไม่ใช้ชุด B)
+    const bad = s.live?.foreign_exclude ?? [];
+    let opts = ["06A", "06B"].filter((k) => snd(k));
+    if (!opts.length) { log(s.callId, "nationality: ไม่มีไฟล์เสียง 06A/06B ตอบไม่ได้"); return; }
+    const clean = opts.filter((k) => !bad.some((n) => String(Q(k)).includes(n)));
+    if (clean.length) opts = clean;
+    const pick = opts[Math.floor(Math.random() * opts.length)];
+    if (pick) { s.live.nationality_told = Q(pick); log(s.callId, "nationality", pick); await play(s, s.snd[pick]); }
+  };
   /** ถามแล้วรอคำตอบ · เจ้าของไม่ตอบ (เงียบ 2 วินาที) → ถามซ้ำ 1 ครั้ง · retryUnclear = ฟังไม่ออกก็ถามซ้ำ */
   // เจ้าของถามว่าใครโทรมา → แนะนำตัว "ดิฉันเป็น AI Real Estate Agent จากบริษัทเท่าไหร่ดอทคอมค่ะ มีลูกค้าสนใจจะนัดชมห้อง [คอนโด] ค่ะ ต้องขออภัยนะคะ…"
   // ยังไม่มีไฟล์ 11-1/11-2 → ใช้ท่อนทักทาย 01-2 + 01-3 แทน
@@ -398,9 +508,53 @@ async function runFlow(s) {
     if (s.on("11-1")) { await P("11-1"); if (s.snd.condo) await play(s, s.snd.condo); await P("11-2"); }
     else { await P("01-2"); await P("01-3"); }
   };
+  // เจ้าของขอให้รอ ("แป๊บนะ" "เดี๋ยวนะ") → เงียบรอจนกว่าเจ้าของจะพูดอีกครั้ง (เช่น "ฮัลโหล") ไม่เกิน 60 วินาที
+  // พูดกลับมาแล้วตอบคำถามเลย = ใช้คำตอบนั้น · แค่ทัก/ฟังไม่ออก/รอนานเกิน = ถามข้อเดิมอีกครั้ง
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitVoice = async (ms) => {
+    const t0 = Date.now();
+    if (!s.talkDetect) { await sleep(8000); return false; } // ตรวจจับเสียงพูดไม่ได้ = รอ 8 วินาทีแล้วถามซ้ำ
+    while (!s.gone && Date.now() - t0 < ms) {
+      if (s.talking || s.talkStarts.some((t) => t >= t0)) return true;
+      await sleep(200);
+    }
+    return false;
+  };
+  const holdOn = async (kind, q, say, a) => {
+    for (let i = 0; i < 2 && !s.gone && asksHold(a); i++) {
+      log(s.callId, kind, "owner asked to hold, waiting");
+      const back = await waitVoice(60_000);
+      if (s.gone) return a;
+      if (back) {
+        a = await L(kind, null, `${q} (หลังรอสาย)`);
+        if (s.gone || ["yes", "no", "callback", "dnc", "wrong"].includes(a.intent) || asksHold(a)) continue;
+      } else log(s.callId, kind, "hold timeout");
+      s.qStart = Date.now(); await say();
+      a = await L(kind, null, `${q} (ถามซ้ำหลังรอสาย)`);
+    }
+    return a;
+  };
   const ask = async (kind, q, say, retryUnclear = false) => {
+    if (s.gone || s.ending) return { intent: "hangup" };
     s.qStart = Date.now(); await say();
     let a = await L(kind, null, q);
+    // ถอดเสียงไม่ได้ (Gemini ขัดข้อง/เครดิตหมด) → ไม่ถามต่อให้เสียเวลาเจ้าของ ขอบคุณแล้ววางสาย ระบบจะโทรใหม่ทีหลัง
+    if (a.error && /Gemini (4\d\d|5\d\d)|no GEMINI_API_KEY/.test(String(a.error))) {
+      log(s.callId, kind, "stt down, ending call", String(a.error).slice(0, 80));
+      s.ending = true;
+      await P("02B");
+      await hangup(s);
+      return { intent: "hangup" };
+    }
+    a = await holdOn(kind, q, say, a);
+    // ถามกลับว่าลูกค้าชาติไหน (ระหว่างขั้นอื่น เช่น ตอนถามห้องว่าง/พร้อมเข้าอยู่) → บอกสัญชาติ แล้วถามข้อเดิมต่อ
+    if (kind !== "foreign" && kind !== "profile" && !s.gone && askedNat(a) && a.intent !== "yes" && a.intent !== "no" && (snd("06A") || snd("06B")) && !natTold) {
+      log(s.callId, kind, "owner asked nationality");
+      await tellNationality();
+      if (s.gone) return { intent: "hangup" };
+      s.qStart = Date.now(); await say();
+      a = await L(kind, null, `${q} (หลังบอกสัญชาติ)`);
+    }
     // ถามว่าเป็นใคร (ยังไม่ได้ตอบคำถาม) → แนะนำตัว แล้วถามข้อเดิมอีกครั้ง (ไม่เกิน 2 รอบ)
     for (let i = 0; i < 2 && !s.gone && askedWho(a) && a.intent !== "yes" && a.intent !== "no"; i++) {
       await tellWho();
@@ -408,12 +562,39 @@ async function runFlow(s) {
       s.qStart = Date.now(); await say();
       a = await L(kind, null, `${q} (หลังแนะนำตัว)`);
     }
+    // ถามเรื่องอื่นนอกบท (เปิดใช้ในหน้าบทโทร) → ตอบสั้นๆ ด้วยเสียง Botnoi แล้วถามข้อเดิมต่อ · ไม่เกิน 2 ครั้งต่อสาย
+    for (let i = 0; i < 2 && s.faq && !s.gone && (s.faqUsed ?? 0) < 2 && a.asks_other && a.intent !== "yes" && a.intent !== "no" && !askedWho(a) && !asksHold(a); i++) {
+      s.faqUsed = (s.faqUsed ?? 0) + 1;
+      const q0 = a.question || a.text;
+      log(s.callId, kind, "owner asked off-script:", JSON.stringify(q0));
+      const reply = await faqReply(s, a.question, a.text);
+      const snd = reply && !s.gone ? await sayText(s, reply) : null;
+      if (s.gone) return { intent: "hangup" };
+      if (!snd) break; // ตอบไม่ได้ (ระบบขัดข้อง) → ถามข้อเดิมตามปกติ
+      s.answers.push({ step: "faq", question: q0, text: reply, intent: "faq" });
+      (s.live.owner_questions ??= []).push(q0);
+      await play(s, snd);
+      if (s.gone) return { intent: "hangup" };
+      s.qStart = Date.now(); await say();
+      a = await L(kind, null, `${q} (หลังตอบคำถามเจ้าของ)`);
+    }
     const again = typeof retryUnclear === "function" ? retryUnclear(a) : retryUnclear && a.intent === "unclear";
     if (!s.gone && (a.intent === "silent" || again)) {
       // ฟังไม่ชัด → "ขออภัยค่ะ" ก่อนถามซ้ำ (มีไฟล์ท่อน 12)
       if (again && s.on("12")) await P("12");
       s.qStart = Date.now(); await say(); a = await L(kind, null, `${q} (ถามซ้ำ)`);
     }
+    // ถามซ้ำแล้วยังเงียบ (ไม่มีใครพูดเลย) → ไม่พูดต่อคนเดียว ขอบคุณแล้ววางสาย
+    if (!s.gone && a.intent === "silent") {
+      log(s.callId, kind, "no one speaking, ending call");
+      s.ending = true;
+      await bye();
+      await hangup(s);
+      return { intent: "hangup" };
+    }
+    // เจ้าของแจ้งราคาใหม่ระหว่างขั้นไหนก็ได้ เช่น "ว่างค่ะ แต่ขึ้นเป็น 18,000 แล้ว"
+    const np = Number(a.owner_price);
+    if (np >= 1000 && np <= 10_000_000 && s.live) s.live.owner_price = np;
     return a;
   };
   const live = (s.live = { outcome: "unclear", ready_now: null, available_from: null, price_confirmed: null, owner_price: null, accepts_foreigners: null, owner_agreed_profile: null, nationality_told: null, accepted_after_rules: null, pet_friendly: null, pet_note: null });
@@ -469,8 +650,14 @@ async function runFlow(s) {
   live.outcome = "avail";
   if (s.mode === "short") { await P("09"); return hangup(s); } // ทรัพย์เดิม: อัปเดตแค่ว่าง/ไม่ว่าง
 
+  // ตอบมาพร้อมกันแล้ว เช่น "ว่างค่ะ พร้อมเข้าอยู่เลย" / "ว่างวันที่ 28" → ไม่ถามเรื่องพร้อมเข้าอยู่ซ้ำ
+  const at = String(a.text ?? "").replace(/\s+/g, "");
+  if (/พร้อม(เข้า)?อยู่|พร้อมเข้า|เข้า(อยู่)?ได้(เลย|ทันที)|ย้ายเข้าได้|พร้อมให้เช่า/.test(at) && !/ยังไม่พร้อม|ไม่พร้อม/.test(at)) live.ready_now = true;
+  if (a.available_from) live.available_from = a.available_from;
+  const readyKnown = live.ready_now === true || !!live.available_from;
+  if (readyKnown) log(s.callId, "ready: ตอบมาแล้วตอนถามห้องว่าง ข้ามคำถามพร้อมเข้าอยู่");
   // สอบถามรายละเอียด
-  if (s.on("03")) {
+  if (s.on("03") && !readyKnown) {
     const r = await ask("ready", Q("03"), () => P("03"));
     if (r.intent === "yes") live.ready_now = true;
     if (r.intent === "no") live.ready_now = false;
@@ -481,7 +668,8 @@ async function runFlow(s) {
     }
   }
   // ยืนยันราคา (ข้ามถ้ายืนยันไปแล้วตอนเจ้าของถามราคากลับ)
-  if (s.snd.price && s.on("04-1") && !priceDone) await confirmPrice();
+  // เจ้าของบอกราคาใหม่มาแล้ว (เช่น ตอนถามห้องว่าง) → ไม่อ่านราคาเดิมให้ยืนยันซ้ำ
+  if (s.snd.price && s.on("04-1") && !priceDone && !live.owner_price) await confirmPrice();
   if (s.gone) return;
 
   // สัตว์เลี้ยง (ถามเมื่อมีไฟล์เสียงท่อน 10 "เลี้ยงสัตว์ได้ไหมคะ") → ปุ่ม Pet friendly ในแชท
@@ -505,9 +693,6 @@ async function runFlow(s) {
   }
 
   // ต่างชาติ
-  const snd = (k) => s.snd[k] ?? null; // ท่อนสัญชาติ/อธิบายกฎ: เล่นเมื่อมีไฟล์เสียง
-  const bye = () => (s.on("09") ? P("09") : P("02B")); // "ขอบคุณค่ะ" (ไม่มีไฟล์ 09 → ใช้ 02B)
-  const askedNat = (a) => a.intent === "ask" || !!a.asks_nationality || /ชาติ(ไหน|อะไร)|สัญชาติ|ประเทศไหน|คนที่ไหน|คนชาติ/.test(String(a.text ?? "").replace(/\s+/g, ""));
   let f = { intent: "unclear" };
   if (s.on("05")) {
     // ฟังไม่ออก → ถามซ้ำ · แต่ถ้าเจ้าของถามกลับว่าชาติไหน ไม่ต้องถามซ้ำ ให้บอกสัญชาติเลย
@@ -520,19 +705,6 @@ async function runFlow(s) {
     log(s.callId, "foreign: ถามชาติไหน ยังไม่ได้บอกว่ารับ → บอกสัญชาติก่อน");
     f = { ...f, intent: "ask" };
   }
-  // เจ้าของถามว่าผู้เช่าชาติไหน → บอกสัญชาติ (มีชุด A และ B สุ่มเลือก 1 ชุด)
-  let natTold = false;
-  const tellNationality = async () => {
-    if (natTold) return;
-    natTold = true;
-    // ไม่บอกชุดสัญชาติที่เจ้าของไม่รับ (เช่น ไม่รับเกาหลี → ไม่ใช้ชุด B)
-    const bad = live.foreign_exclude ?? [];
-    let opts = ["06A", "06B"].filter((k) => snd(k));
-    const clean = opts.filter((k) => !bad.some((n) => String(Q(k)).includes(n)));
-    if (clean.length) opts = clean;
-    const pick = opts[Math.floor(Math.random() * opts.length)];
-    if (pick) { live.nationality_told = Q(pick); log(s.callId, "nationality", pick); await play(s, s.snd[pick]); }
-  };
   // ถามกลับว่าชาติไหน แต่ยังไม่บอกว่ารับไหม → บอกสัญชาติ แล้วรอฟังว่ารับไหม (เงียบ → ถาม 05 ซ้ำ)
   if (f.intent !== "yes" && f.intent !== "no" && askedNat(f)) {
     s.qStart = Date.now();
@@ -579,8 +751,245 @@ async function runFlow(s) {
   return hangup(s);
 }
 
+// ---------- โหมดคุยสด (AI คิดคำพูดเองทั้งสาย · เสียง Botnoi · เก็บเสียงไว้ใช้ซ้ำ) ----------
+// ทักทาย + ถามห้องว่างข้อแรกด้วยเสียงที่อัดไว้ จากนั้นทุกตา: อัดคำตอบเจ้าของ → Gemini ฟังเสียง + อ่านบทสนทนา + ข้อมูลที่ทีมให้
+// → ตอบเป็นท่อนข้อความ (ชื่อคอนโด/ราคาใช้ไฟล์เดิม) → แต่ละท่อนหาเสียงจากคลัง ไม่มีค่อยให้ Botnoi สร้าง แล้วเก็บไว้ใช้ซ้ำ
+const LIVE_MAX_TURNS = 14;
+const LIVE_FALLBACK = "เรื่องนี้เดี๋ยวแอดมินจะติดต่อกลับไปแจ้งรายละเอียดนะคะ";
+const phraseCache = new Map(); // ข้อความ → ไฟล์เสียงที่แปลงแล้วบน VPS (ใช้ข้ามสาย ไม่ต้องถามเว็บซ้ำ)
+let phraseLoaded = false, phraseSaveTimer = null;
+const phraseIndex = () => `${CFG.sounds}/phrases.json`;
+const normPhrase = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+async function loadPhrases() {
+  if (phraseLoaded) return;
+  phraseLoaded = true;
+  try {
+    const j = JSON.parse(await readFile(phraseIndex(), "utf8"));
+    for (const [t, f] of Object.entries(j)) if (existsSync(`${f}.wav`)) phraseCache.set(t, f);
+  } catch { /* ยังไม่มีคลัง */ }
+}
+function savePhrases() {
+  clearTimeout(phraseSaveTimer);
+  phraseSaveTimer = setTimeout(() => writeFile(phraseIndex(), JSON.stringify(Object.fromEntries(phraseCache))).catch(() => {}), 2000);
+}
+/** เสียงของประโยคนี้: คลังบน VPS → (ไม่มี) เว็บ/Botnoi สร้างแล้วเก็บ · ใช้คลังแล้วแจ้งเว็บนับจำนวนครั้งที่ใช้ */
+async function phraseAudio(s, text) {
+  const t = normPhrase(text);
+  if (!t) return null;
+  await loadPhrases();
+  const hit = phraseCache.get(t);
+  if (hit) {
+    if (CFG.resultUrl && CFG.secret) fetch(new URL("/api/voice/say", CFG.resultUrl).toString(), { method: "POST", headers: { "Content-Type": "application/json", "x-voice-secret": CFG.secret }, body: JSON.stringify({ text: t, touch: true }), signal: AbortSignal.timeout(5000) }).catch(() => {});
+    return hit;
+  }
+  const snd = await sayText(s, t);
+  if (snd) { phraseCache.set(t, snd); savePhrases(); }
+  return snd;
+}
+/** พูดตามท่อน: "{condo}" = เสียงชื่อคอนโด · "{price}" = เสียงราคา · อื่นๆ = ประโยคจากคลัง/Botnoi · เตรียมเสียงครบก่อนค่อยเล่น (ไม่เว้นจังหวะกลางประโยค) */
+async function speakParts(s, parts) {
+  const c = s.liveCfg;
+  // {รหัส} ของท่อนที่ไม่มีไฟล์เสียง/ปิดไว้ → ข้ามท่อนนั้น (ไม่ให้ Botnoi อ่านคำว่า "{07-1}" ออกไป)
+  parts = parts.filter((p) => !/^\{[\w-]+\}$/.test(p) || p === "{condo}" || p === "{price}" || scriptKeyOf(s, p));
+  if (!parts.length) return true;
+  const files = await Promise.all(parts.map((p) => {
+    if (p === "{condo}") return s.snd.condo ?? phraseAudio(s, c.condo_say || c.condo || "");
+    if (p === "{price}") return s.snd.price ?? (c.rent ? phraseAudio(s, `${Number(c.rent).toLocaleString("en-US")} บาท`) : null);
+    const k = scriptKeyOf(s, p); // ท่อนของบท ({03}) หรือข้อความตรงกับบท → เล่นไฟล์ที่อัดไว้ ไม่ต้องแปลงเสียง
+    if (k) return s.snd[k];
+    return phraseAudio(s, p);
+  }));
+  if (files.some((f) => !f)) return false;
+  for (const f of files) { if (s.gone) return true; await play(s, f); }
+  return true;
+}
+const liveText = (s, parts) => parts.filter((p) => !/^\{[\w-]+\}$/.test(p) || p === "{condo}" || p === "{price}" || scriptKeyOf(s, p)).map((p) => {
+  if (p === "{condo}") return s.liveCfg.condo;
+  if (p === "{price}") return `${s.liveCfg.rent ?? ""}`;
+  const k = scriptKeyOf(s, p);
+  return k ? (s.title?.[k] ?? p) : p;
+}).join(" ").replace(/\s+/g, " ").trim();
+const squash = (t) => String(t ?? "").replace(/[\s.,!?ๆ"'“”]/g, "");
+/** "{03}" หรือข้อความที่ตรงกับบทท่อนไหน (และมีไฟล์เสียง) → รหัสท่อน · ไม่ตรง = null */
+function scriptKeyOf(s, part) {
+  const m = /^\{([\w-]+)\}$/.exec(part);
+  if (m) return s.on(m[1]) ? m[1] : null;
+  const t = squash(part);
+  if (!t) return null;
+  for (const [k, text] of Object.entries(s.title ?? {})) if (s.on(k) && squash(text) === t) return k;
+  return null;
+}
+
+/** สมองของโหมดคุยสด: ฟังเสียงล่าสุด + อ่านบทสนทนา → คิดคำพูดถัดไป + สรุปผลที่รู้แล้ว */
+async function liveBrain(s, wav, note) {
+  const c = s.liveCfg, st = s.liveState;
+  const Q = (k) => s.title?.[k] ?? "";
+  const nat = [Q("06A"), Q("06B")].filter(Boolean);
+  const goals = [
+    "ห้องยังว่างไหม",
+    !c.short && "พร้อมเข้าอยู่เลยไหม หรือว่างวันไหน",
+    !c.short && c.rent && `ราคา ${c.rent} บาท/เดือน ยังเท่าเดิมไหม`,
+    !c.short && c.pet_known == null && "รับสัตว์เลี้ยงไหม (รับทั้งหมาและแมวไหม)",
+    !c.short && "รับลูกค้าต่างชาติไหม",
+  ].filter(Boolean).map((g, i) => `${i + 1}. ${g}`).join("\n");
+  const hist = st.history.slice(-18).map((h) => `${h.who === "bot" ? "AI" : "เจ้าของ"}: ${h.text}`).join("\n");
+  const phrases = (c.phrases ?? []).slice(0, 120).map((t) => `- ${t}`).join("\n");
+  // ท่อนของบทที่มีไฟล์เสียง (เปิดใช้ในหน้าบทโทร) → AI ใช้แบบ {รหัส} = เล่นไฟล์ที่อัดไว้ คำเหมือนบทเดิม ไม่เสียค่าแปลงเสียง
+  const use = (k, why) => (s.on(k) ? `- {${k}} = "${Q(k)}" · ${why}` : null);
+  const script = [
+    use("03", "ถามพร้อมเข้าอยู่ไหม"), use("03-1", "ถามวันที่ว่าง"), use("03-2", "ถามเดือนที่ว่าง"),
+    s.on("04-1") && s.on("04-2") ? `- ถามยืนยันราคา = ["{04-1}", "{price}", "{04-2}"] ("${Q("04-1")} ${c.rent ?? ""} ${Q("04-2")}")` : null,
+    use("10", "ถามรับสัตว์เลี้ยง"), use("10-1", "ถามต่อเมื่อรับสัตว์เลี้ยง: รับทั้งหมาและแมวไหม"),
+    use("05", "ถามรับลูกค้าต่างชาติ"),
+    use("06A", "บอกสัญชาติลูกค้าเมื่อเจ้าของถาม (เลือก 06A หรือ 06B อย่างใดอย่างหนึ่ง)"), use("06B", "บอกสัญชาติลูกค้า (อีกชุด)"),
+    use("07-1", "ไม่รับต่างชาติ → อธิบายกฎ (ท่อน 1)"), use("07-2", "กฎ (ท่อน 2)"), use("07-3", "กฎ (ท่อน 3)"), use("07-4", "กฎ (ท่อน 4)"), use("07-5", "หลังอธิบายกฎ ถามขอส่งโปรไฟล์ลูกค้า"),
+    s.on("11-1") && s.on("11-2") ? `- เจ้าของถามว่าใครโทร = ["{11-1}", "{condo}", "{11-2}"]` : null,
+    use("12", "ขออภัย ก่อนถามซ้ำเมื่อฟังไม่ชัด"),
+    use("09A", "ปิดสาย: ห้องว่างและรับต่างชาติ"), use("08", "แจ้งว่าแอดมินจะส่งโปรไฟล์ลูกค้า"), use("09", "ขอบคุณ ปิดสาย"), use("02B", "ขอบคุณ ปิดสาย (ห้องไม่ว่าง/ไม่สะดวก)"),
+  ].filter(Boolean).join("\n");
+  const prompt =
+`${PERSONA} · กำลังคุยโทรศัพท์สดกับเจ้าของห้อง (ข้อความที่คุณตอบจะถูกแปลงเป็นเสียงพูด)
+ห้องที่โทรถาม: คอนโด ${c.condo || "-"}${c.rent ? ` ราคาประกาศ ${c.rent} บาท/เดือน` : ""} · ${c.segment === "old" ? "ห้องที่เคยประกาศไว้ เช็กว่ายังว่างอยู่ไหม" : "ทรัพย์ใหม่ มีลูกค้าสนใจจะนัดชมห้อง"}
+ต้องได้คำตอบตามลำดับ ทีละข้อ ข้ามข้อที่ได้คำตอบแล้ว:
+${goals}
+ผลที่รู้แล้ว: ${JSON.stringify(st.res)}
+ประโยคของบท (สำคัญที่สุด): ทุกครั้งที่ถามข้อหลัก ตอบสัญชาติ ตอบว่าใครโทร ขออภัย หรือปิดสาย ให้ใช้ท่อนของบทเหล่านี้ใน parts แบบ {รหัส} เท่านั้น ห้ามเรียบเรียงใหม่:
+${script || "(ยังไม่มีไฟล์เสียงบท)"}
+ถ้าไม่มีท่อนของบทที่ใช้ได้: ลูกค้าชาติไหน → ${nat.length ? `"${nat[0]}"` : "มีหลายสัญชาติ เดี๋ยวแอดมินส่งโปรไฟล์ให้ดูค่ะ"} · ใครโทรมา → "ดิฉันเป็น AI Real Estate Agent จากบริษัทเท่าไหร่ดอทคอมค่ะ มีลูกค้าสนใจจะนัดชมห้อง" ตามด้วย "{condo}" "ค่ะ"
+พูดเอง (เรียบเรียงเอง) ได้เฉพาะ: ตอบคำถามอื่นของเจ้าของ หรือเมื่อเจ้าของตอบไม่ตรงคำถาม แล้วต่อด้วยท่อนของบทข้อที่ค้าง เช่น ["ลูกค้าทำงานบริษัทค่ะ", "{05}"]
+ข้อมูลสำหรับตอบคำถามอื่นของเจ้าของ (ตอบจากนี้เท่านั้น):
+${c.knowledge || "(ไม่มี)"}${c.customer ? `\nข้อมูลลูกค้าของห้องนี้ (ใช้ก่อนข้อมูลทั่วไป): ${c.customer}` : ""}
+ถ้าเป็นเรื่องเฉพาะของบริษัท/ลูกค้าที่ข้อมูลไม่มี ให้ตอบว่า "${LIVE_FALLBACK}" แล้วถามข้อถัดไป
+จบสาย (end=true) เมื่อ: ได้คำตอบครบ / ห้องไม่ว่าง / ไม่ให้ติดต่อหรือไม่ฝากเอเจนต์ / ไม่ใช่เจ้าของ / ขอให้โทรกลับทีหลัง → ปิดด้วยท่อนของบท: ห้องว่าง+รับต่างชาติ = {09A} · ไม่รับต่างชาติ = อธิบายกฎ {07-1}…{07-4} แล้วถาม {07-5} (ตานั้นยังไม่จบ) ตาต่อไป {08} {09} · ห้องไม่ว่าง/ไม่สะดวก = {02B}
+ถ้าเจ้าของขอให้รอ (แป๊บนะ เดี๋ยวนะ) → parts = [] และ wait = true
+กติกาความรู้: ${PERSONA_RULES}
+วิธีพูด: ภาษาพูด สุภาพ ลงท้าย ค่ะ/คะ กระชับ 1–2 ประโยค (ถามว่าทำไมต้องฝากกับเรา/บริษัทน่าเชื่อถือไหม ตอบได้ถึง 3 ประโยค) ถามทีละเรื่อง
+ประหยัดค่าเสียง: แบ่งคำพูดเป็นท่อนใน parts · ใช้ "{condo}" แทนชื่อคอนโด และ "{price}" แทนการอ่านราคา · ตอนพูดเอง ถ้ามีประโยคในรายการนี้ที่ความหมายตรง ให้ใช้แบบตรงตัวทุกตัวอักษร ไม่ต้องแต่งใหม่:
+${phrases || "(ยังไม่มี)"}
+บทสนทนาที่ผ่านมา:
+${hist}
+${wav ? "เสียงที่แนบคือคำพูดล่าสุดของเจ้าของ" : note}
+กฎการฟัง: ถ้าไม่มีเสียงคนพูดชัด (เงียบ/เสียงรบกวน/เสียงของ AI เอง) ให้ heard = "" ห้ามเดา · "ไม่ว่าง" กับ "ยังว่าง" ฟังคล้ายกัน ฟังพยางค์แรกให้ชัด · ตอบรับสั้นๆ (ครับ ค่ะ ใช่) ต่อคำถามใช่/ไม่ใช่ = ใช่
+ตอบ JSON เท่านั้น:
+{"heard": string, "parts": [string], "end": boolean, "wait": boolean, "owner_question": string|null,
+ "result": {"avail": "yes"|"no"|"unknown", "ready_now": boolean|null, "available_from": string|null, "price_ok": boolean|null, "owner_price": number|null, "pet": "yes"|"no"|null, "pet_note": string|null, "foreign": "yes"|"no"|null, "foreign_exclude": [string], "callback": boolean, "callback_note": string|null, "dnc": boolean, "wrong_number": boolean}}`;
+  const model = CFG.geminiModelKey;
+  const parts = wav ? [{ inline_data: { mime_type: "audio/wav", data: wav.toString("base64") } }, { text: prompt }] : [{ text: prompt }];
+  const call = () => fetch(`${CFG.geminiUrl}/${model}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": CFG.geminiKey },
+    signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: "application/json", ...(noThinking.has(model) ? {} : { thinkingConfig: { thinkingLevel: "low" } }) } }),
+  });
+  try {
+    if (!CFG.geminiKey) throw new Error("no GEMINI_API_KEY");
+    let res = await call().catch((e) => (/timeout|aborted/i.test(String(e?.message)) ? null : Promise.reject(e)));
+    if (!res || res.status === 429 || res.status >= 500) { log(s.callId, "live", `gemini ${res ? res.status : "timeout"}, retrying once`); res = await call(); }
+    if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}`);
+    const body = await res.json();
+    const t = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "{}";
+    const j = JSON.parse(t.replace(/^```json\s*|\s*```$/g, ""));
+    return {
+      heard: normPhrase(j.heard).slice(0, 300),
+      parts: (Array.isArray(j.parts) ? j.parts : []).map(normPhrase).filter(Boolean).slice(0, 6),
+      end: !!j.end, wait: !!j.wait,
+      owner_question: j.owner_question ? normPhrase(j.owner_question).slice(0, 200) : null,
+      result: j.result && typeof j.result === "object" ? j.result : {},
+    };
+  } catch (err) { st.lastError = String(err.message ?? err); log(s.callId, "live brain error", st.lastError.slice(0, 120)); return null; }
+}
+
+/** รวมผลที่ได้ตานี้เข้ากับที่รู้แล้ว (ค่าว่างไม่ทับค่าเดิม) แล้วแปลงเป็นช่อง live เดียวกับบทตายตัว ให้เว็บใช้ได้เหมือนเดิม */
+function mergeLive(s, r) {
+  const st = s.liveState, live = s.live, x = r.result ?? {};
+  for (const [k, v] of Object.entries(x)) {
+    if (v === null || v === undefined || v === "" || v === "unknown" || (Array.isArray(v) && !v.length)) continue;
+    if (v === false && ["callback", "dnc", "wrong_number"].includes(k) && st.res[k] !== undefined) continue;
+    st.res[k] = v;
+  }
+  const res = st.res;
+  if (res.ready_now != null) live.ready_now = !!res.ready_now;
+  if (res.available_from) live.available_from = String(res.available_from);
+  if (res.price_ok != null) live.price_confirmed = !!res.price_ok;
+  const op = Number(res.owner_price);
+  if (op >= 1000 && op <= 10_000_000) live.owner_price = op;
+  if (res.pet === "yes" || res.pet === "no") live.pet_friendly = res.pet === "yes";
+  if (res.pet_note) live.pet_note = String(res.pet_note);
+  if (res.foreign === "yes" || res.foreign === "no") live.accepts_foreigners = res.foreign === "yes";
+  if (Array.isArray(res.foreign_exclude) && res.foreign_exclude.length) live.foreign_exclude = res.foreign_exclude.map(String);
+  live.outcome = res.wrong_number ? "wrong_number" : res.dnc ? "dnc" : res.avail === "no" ? "not_avail"
+    : res.avail === "yes" ? (res.foreign === "yes" ? "avail_ok" : res.foreign === "no" ? "avail_no" : "avail")
+    : res.callback ? "callback" : "unclear";
+  if (live.outcome === "avail_ok") live.owner_agreed_profile = true;
+  if (res.callback_note) live.callback_note = String(res.callback_note);
+}
+
+async function runLiveFlow(s) {
+  const c = s.liveCfg;
+  const P = (k) => (s.on(k) ? play(s, s.snd[k]) : null);
+  const Q = (k) => s.title?.[k] ?? "";
+  const gap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const end = async (k = "02B") => { s.ending = true; if (!s.gone) { await P(k); await hangup(s); } };
+  s.live = { mode: "live", outcome: "unclear", ready_now: null, available_from: null, price_confirmed: null, owner_price: null, accepts_foreigners: null, owner_agreed_profile: null, nationality_told: null, pet_friendly: null, pet_note: null };
+  const st = (s.liveState = { history: [], res: {}, silent: 0, fails: 0, lastParts: null, lastBot: "" });
+  const bot = (text) => { st.lastBot = text; st.history.push({ who: "bot", text }); };
+
+  // ทักทาย + ข้อแรก (ห้องว่างไหม) ด้วยเสียงที่อัดไว้แล้ว → เร็วและไม่เสียค่าเสียง
+  await P("01-1"); await P("01-2");
+  if (s.on("01-3")) { await gap(1000); await P("01-3"); }
+  bot([Q("01-1"), Q("01-2"), Q("01-3")].filter(Boolean).join(" ") || "สวัสดีค่ะ ดิฉันโทรจากบริษัทเท่าไหร่ดอทคอมค่ะ");
+  if (s.gone) return;
+  s.qStart = Date.now();
+  if (s.on("02-1") && s.snd.condo && s.on("02-2")) { await P("02-1"); await play(s, s.snd.condo); await P("02-2"); bot(`${Q("02-1")} ${c.condo} ${Q("02-2")}`); }
+  else { const first = ["ไม่ทราบว่าห้อง", "{condo}", "ยังว่างอยู่ไหมคะ"]; st.lastParts = first; bot(liveText(s, first)); if (!(await speakParts(s, first))) return end(); }
+
+  for (let turn = 0; turn < LIVE_MAX_TURNS && !s.gone && !s.ending; turn++) {
+    const cap = await captureAnswer(s, "live");
+    if (cap.intent === "hangup" || s.gone) return;
+    let wav = null, note = null;
+    if (!cap.file) {
+      if (++st.silent >= 2) { log(s.callId, "live: no one speaking, ending call"); return end(); }
+      note = "(เจ้าของเงียบ ไม่ได้พูดอะไร · ถามข้อเดิมซ้ำสั้นๆ)";
+    } else { st.silent = 0; wav = await readFile(cap.file); }
+
+    const [r] = await Promise.all([liveBrain(s, wav, note), wav && s.on("ack") ? play(s, s.snd.ack) : null]);
+    if (s.gone) return;
+    if (!r) {
+      s.answers.push({ step: "live", question: st.lastBot, intent: "unclear", text: "", error: st.lastError ?? "live brain error" });
+      if (++st.fails >= 2 || /Gemini 40[1-3]|GEMINI_API_KEY/.test(st.lastError ?? "")) return end();
+      if (st.lastParts) await speakParts(s, st.lastParts); // ถามข้อเดิมซ้ำ
+      else { s.qStart = Date.now(); await P("02-1"); if (s.snd.condo) await play(s, s.snd.condo); await P("02-2"); }
+      continue;
+    }
+    st.fails = 0;
+    const availBefore = st.res.avail;
+    if (r.heard) st.history.push({ who: "owner", text: r.heard });
+    mergeLive(s, r);
+    // คำตอบช่วงถามห้องว่าง = step "avail" (เว็บใช้ยืนยันว่าเจ้าของตอบว่าว่าง/ไม่ว่างเอง)
+    const availNow = st.res.avail;
+    const step = !availBefore || availBefore === "unknown" ? "avail" : "live";
+    s.answers.push({ step, question: st.lastBot, text: r.heard, intent: step === "avail" ? (availNow === "yes" ? "yes" : availNow === "no" ? "no" : r.heard ? "unclear" : "silent") : "live" });
+    if (r.owner_question) (s.live.owner_questions ??= []).push(r.owner_question);
+    log(s.callId, "live", JSON.stringify({ heard: r.heard, say: r.parts, end: r.end, res: st.res }));
+
+    if (r.wait) { // เจ้าของขอให้รอ → เงียบรอจนพูดอีกครั้ง (ไม่เกิน 60 วินาที)
+      const t0 = Date.now();
+      while (!s.gone && Date.now() - t0 < 60_000 && !(s.talking || s.talkStarts.some((t) => t >= t0))) await gap(200);
+      if (!r.parts.length) continue;
+    }
+    if (!r.parts.length) { if (r.end) return end(null); continue; }
+    st.lastParts = r.parts;
+    bot(liveText(s, r.parts));
+    s.qStart = Date.now();
+    if (!(await speakParts(s, r.parts))) { log(s.callId, "live: speech failed, ending call"); return end(); }
+    if (r.end) { s.ending = true; return hangup(s); }
+  }
+  if (!s.gone && !s.ending) return end(); // คุยครบจำนวนตาแล้ว
+}
+
 async function hangup(s) {
   if (s.gone) return;
+  s.botHangup = true; // บอทเป็นฝ่ายวางสาย (ไม่ใช่เจ้าของวางเอง)
   // รอเสียงท่อนสุดท้ายออกไปถึงปลายสายให้หมดก่อน ไม่งั้นคำท้าย ("สวัสดีค่ะ") จะถูกตัด
   await new Promise((r) => setTimeout(r, 1200));
   if (s.gone) return;
@@ -631,7 +1040,9 @@ async function finish(s) {
       await unlink(out).catch(() => {});
     }
   }
-  const payload = { call_id: s.callId, status, cause: s.cause ?? null, duration_sec: duration, answers: s.answers, live: s.live ?? null };
+  // owner_hangup = เจ้าของวางสายเองระหว่างที่บทยังไม่จบ (บอทไม่ได้สั่งวาง)
+  const sttErr = s.answers.find((a) => a.error)?.error ?? null; // ถอดเสียงไม่ได้ (เช่น เครดิต Gemini หมด) → เว็บนับเป็นระบบขัดข้อง
+  const payload = { call_id: s.callId, status, cause: s.cause ?? null, duration_sec: duration, answers: s.answers, live: s.live ?? null, owner_hangup: s.answered && !s.botHangup, stt_error: sttErr };
   await postResult(payload, mp3);
   // ลบไฟล์ชั่วคราว (เก็บไฟล์เต็มไว้ที่เว็บแล้ว)
   for (let n = 1; n <= s.turn; n++) for (const x of ["", "-c1", "-c2", "-all", "-ov"]) await unlink(`${CFG.recDir}/ans-${s.callId}-${n}${x}.wav`).catch(() => {});
@@ -688,10 +1099,20 @@ export function parseLabeled(text) {
   const project = LABEL_RE("project|โครงการ|คอนโด").exec(s)?.[1]?.trim();
   // Phone / Phone 1 / Phone 2 / Tel / เบอร์ — รวมทุกบรรทัด (เบอร์แรก = โทรก่อน เบอร์ที่สอง = สำรอง)
   const phoneRe = new RegExp(LABEL_RE("phone|tel|เบอร์").source, "gim");
-  const phoneLine = [...s.matchAll(phoneRe)].map((x) => x[1]).join(" ");
+  // เบอร์ที่สองอาจอยู่บรรทัดถัดไปโดยไม่มีหัวข้อ เช่น "Phone: 0919642459 ↵ 0963249597" → นับด้วย
+  const lines = s.split("\n");
+  const extra = [];
+  lines.forEach((ln, i) => {
+    if (!new RegExp(LABEL_RE("phone|tel|เบอร์").source, "i").test(ln)) return;
+    for (let j = i + 1; j < lines.length && /^[\s\d+()\-./]+$/.test(lines[j]) && TXT_PHONE.test(lines[j]); j++) { TXT_PHONE.lastIndex = 0; extra.push(lines[j]); }
+    TXT_PHONE.lastIndex = 0;
+  });
+  const phoneLine = [...[...s.matchAll(phoneRe)].map((x) => x[1]), ...extra].join(" ");
   if (!project && !phoneLine.trim()) return null; // ไม่ใช่ฟอร์มนี้
   const priceLine = LABEL_RE("price|ราคา").exec(s)?.[1] ?? "";
   const petLine = (LABEL_RE("pet|สัตว์เลี้ยง").exec(s)?.[1] ?? "").trim().toLowerCase();
+  // Customer : ข้อมูลลูกค้าของห้องนี้ (อาชีพ สัญชาติ ระยะสัญญา วันเข้าอยู่) → AI ใช้ตอบเจ้าของ
+  const customer = (LABEL_RE("customer|client|ลูกค้า").exec(s)?.[1] ?? "").replace(/^[-–\s]+$/, "").trim().slice(0, 500) || null;
   const m = priceLine.match(/(\d{1,3}(?:,\d{3})+|\d{4,7})|(\d{1,3}(?:\.\d)?)\s*k\b/i);
   const price = m ? (m[1] ? Number(m[1].replace(/,/g, "")) : Number(m[2]) * 1000) : null;
   // Pet : ใช่ / ไม่ / ไม่แน่ใจ (ไม่แน่ใจ หรือเว้นว่าง = บอทถามเองในสาย)
@@ -703,7 +1124,7 @@ export function parseLabeled(text) {
   // ห้องเดียว: โทรเบอร์แรก ไม่ติด/ไม่รับ/ไม่ใช่เจ้าของ → ระบบสลับไปโทรเบอร์สำรองให้เอง
   const phones = [...new Set((phoneLine.match(TXT_PHONE) ?? []).map(normPhone).filter(Boolean))];
   if (!phones.length) return [];
-  return [{ phone: phones[0], alt_phone: phones[1] ?? null, condo, price: price && price >= 1000 ? price : null, pet }];
+  return [{ phone: phones[0], alt_phone: phones[1] ?? null, condo, price: price && price >= 1000 ? price : null, pet, customer }];
 }
 
 export function parseRoomsText(text) {
@@ -784,7 +1205,7 @@ if (CAP.db && CAP.groups.length && CAP.key && CAP.push) {
         const maxId = Number(top.rows?.[0]?.id ?? last);
         let failed = false;
         const { rows } = await pool.query(
-          `SELECT m.id, m.group_id, m.sender_user_id, m.created_at, m.body->>'batch' AS batch, g.uuid::text AS group_uuid, m.body->>'text' AS text,
+          `SELECT m.id, m.kind, m.group_id, m.sender_user_id, m.created_at, m.body->>'batch' AS batch, g.uuid::text AS group_uuid, m.body->>'text' AS text,
                   COALESCE(NULLIF(BTRIM(u.first_name_th), ''), u.username) AS by_name
              FROM chat_message m
              JOIN chat_group g ON g.id = m.group_id
@@ -809,7 +1230,7 @@ if (CAP.db && CAP.groups.length && CAP.key && CAP.push) {
               try { target = await albumLast(pool, m); }
               catch (e) { log("caption albumLast error", m.id, e.message); failed = true; break; }
             }
-            const payload = rooms.map((r, i) => ({ id: `msg-${target}-${i + 1}`, condo_name: r.condo, phone: r.phone, message_id: target, ...(r.price != null ? { price: r.price } : {}), ...(r.pet != null ? { pet_friendly: r.pet } : {}), ...(r.alt_phone ? { alt_phone: r.alt_phone } : {}) }));
+            const payload = rooms.map((r, i) => ({ id: `msg-${target}-${i + 1}`, condo_name: r.condo, phone: r.phone, message_id: target, ...(r.price != null ? { price: r.price } : {}), ...(r.pet != null ? { pet_friendly: r.pet } : {}), ...(r.alt_phone ? { alt_phone: r.alt_phone } : {}), ...(r.customer ? { customer_note: r.customer } : {}) }));
             const res = await fetch(CAP.push, {
               method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": CAP.key },
               body: JSON.stringify({ group_uuid: m.group_uuid, requested_by: m.by_name ?? "ผู้ใช้", rooms: payload }),
@@ -841,7 +1262,7 @@ async function startCall(body) {
   // แล้วค่อยเตรียมไฟล์เสียง + โทรออกเบื้องหลัง · ล้มเหลว = แจ้งเว็บเป็นผลโทร "error"
   const id = `tl-${callId}`;
   const enabled = new Set(body.enabled ?? []);
-  const s = { id, callId, mode: body.mode === "short" ? "short" : "full", turn: 0, answers: [], pending: new Set(), snd: {}, title: body.titles ?? {}, petKnown: typeof body.pet_known === "boolean" ? body.pet_known : null, on: (k) => (body.enabled ? enabled.has(k) : true) && !!s.snd[k], started: false, answered: false, gone: false, talkStarts: [], qStart: 0 };
+  const s = { id, callId, mode: body.mode === "short" ? "short" : "full", turn: 0, answers: [], pending: new Set(), snd: {}, title: body.titles ?? {}, petKnown: typeof body.pet_known === "boolean" ? body.pet_known : null, faq: body.faq && typeof body.faq === "object" ? body.faq : null, liveCfg: body.live && typeof body.live === "object" ? body.live : null, on: (k) => (body.enabled ? enabled.has(k) : true) && !!s.snd[k], started: false, answered: false, gone: false, talkStarts: [], qStart: 0 };
   sessions.set(id, s); // จองที่ไว้ก่อน (นับจำนวนสายพร้อมกัน)
   dial(s, body, number).catch(async (err) => {
     log(callId, "start failed", err.message);

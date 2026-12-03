@@ -20,7 +20,7 @@ const MAX_ROOMS = 30;
 const msgNo = (id: string) => Number(/^msg-(\d+)/.exec(id)?.[1] ?? 0);
 /** ชื่อที่เป็นป้ายปุ่ม/คำสั้น ไม่ใช่ชื่อคอนโด เช่น "Ag" "ว่าง" "รอตอบ" */
 const JUNK_NAME = /^\s*(ag|agent|ok|ว่าง|ไม่ว่าง|รอตอบ|ด่วน|โทร|ราคา|ลด|เช่า|ขาย)\s*$/i;
-const FORM_LINE = /^\s*(?:\d+\s*[.)]\s*)?(?:number\s*owner|owner\s*(?:id\s*)?line|name\s*property|room\s*type|type|size|floor|price|pet|code|phone\s*\d*|tel|project|link|line)(?![a-z])/i;
+const FORM_LINE = /^\s*(?:\d+\s*[.)]\s*)?(?:number\s*owner|owner\s*(?:id\s*)?line|name\s*property|room\s*type|type|size|floor|price|pet|code|phone\s*\d*|tel|project|link|line|customer|client)(?![a-z])/i;
 
 export async function POST(req: NextRequest) {
   if (!process.env.CHAT_API_KEY || req.headers.get("x-api-key") !== process.env.CHAT_API_KEY) {
@@ -126,6 +126,10 @@ export async function POST(req: NextRequest) {
       // (คอลัมน์จาก update_0019_pet.sql — ยังไม่ได้รัน = ข้ามเงียบๆ)
       if (!error && typeof r.pet_friendly === "boolean" && r.id != null) {
         await db.from("leads").update({ pet_friendly: r.pet_friendly }).eq("external_id", String(r.id)).then(() => null, () => null);
+      }
+      // ข้อมูลลูกค้าของห้องนี้ ("Customer :" ในฟอร์ม) → AI ใช้ตอบเจ้าของ (คอลัมน์จาก update_0021_live.sql)
+      if (!error && r.customer_note && r.id != null) {
+        await db.from("leads").update({ customer_note: String(r.customer_note).slice(0, 500) }).eq("external_id", String(r.id)).then(() => null, () => null);
       }
       // เบอร์สำรอง (Phone 2) → เบอร์แรกไม่ติด/ไม่รับ ระบบสลับไปโทรเบอร์นี้ (คอลัมน์จาก update_0019_pet.sql)
       if (!error && r.alt_phone && r.id != null) {

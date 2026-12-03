@@ -4,7 +4,7 @@ import { todayRangeBKK, fmtTime } from "@/lib/time";
 import { prettyPhone } from "@/lib/phone";
 import { Top } from "@/components/Top";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { setChatMode, removeChatQueued, callNow, addCallNow } from "./actions";
+import { setChatMode, removeChatQueued, callNow, addCallNow, saveCustomerNote } from "./actions";
 
 export const dynamic = "force-dynamic";
 const STATE_LABEL: Record<string, string> = { dialing: "กำลังต่อสาย", ringing: "กำลังเรียก", in_progress: "กำลังคุย" };
@@ -50,7 +50,7 @@ export default async function CallingPage({ searchParams }: { searchParams: Prom
     ...SEGS.flatMap((seg) => [
       sb.from("calls").select("id", { count: "exact", head: true }).eq("segment", seg).gte("started_at", from).lt("started_at", to),
       // รอโทร + รอโทรซ้ำ (ไม่รับสาย / ฟังไม่ชัด / ขอให้โทรกลับ) ทั้งที่ถึงเวลาแล้วและยังไม่ถึง
-      sb.from("leads").select("id, condo, code, phone, status, attempts, next_call_at, chat_requested_by, chat_requested_at", { count: "exact" })
+      sb.from("leads").select("id, condo, code, phone, status, attempts, next_call_at, chat_requested_by, chat_requested_at, customer_note", { count: "exact" })
         .eq("segment", seg)
         .not("chat_requested_at", "is", null)
         .in("status", ["queued", "noanswer", "unclear", "callback"])
@@ -136,6 +136,7 @@ export default async function CallingPage({ searchParams }: { searchParams: Prom
                     <input name="phone" required placeholder="เบอร์ 08x-xxx-xxxx" inputMode="tel" aria-label="เบอร์โทร" />
                     <input name="condo" required placeholder="ชื่อคอนโด" aria-label="ชื่อคอนโด" />
                     <input name="rent" placeholder="ราคา" inputMode="numeric" aria-label="ราคา" />
+                    <input name="customer_note" placeholder="ข้อมูลลูกค้า (ไม่บังคับ)" aria-label="ข้อมูลลูกค้า" maxLength={500} />
                     <button className="btn primary sm">เข้าคิวโทร</button>
                   </form>
                   <p className="small muted" style={{ padding: "0 16px 12px", margin: 0 }}>ผลดูได้ที่หน้าผลการโทร · ห้องที่เพิ่มเองไม่ขึ้นป้ายในแชท</p>
@@ -150,6 +151,14 @@ export default async function CallingPage({ searchParams }: { searchParams: Prom
                         <span className="small muted">
                           <span className="mono">{prettyPhone(l.phone)}</span> · {l.chat_requested_by ?? "-"} {fmtTime(l.chat_requested_at)} · {waitLabel(l, s.max_attempts ?? 3)}
                         </span>
+                        <details className="small">
+                          <summary className="muted">{l.customer_note ? `ลูกค้า: ${l.customer_note}` : "+ ข้อมูลลูกค้า"}</summary>
+                          <form action={saveCustomerNote} style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                            <input type="hidden" name="id" value={l.id} />
+                            <input name="customer_note" defaultValue={l.customer_note ?? ""} maxLength={500} placeholder="เช่น นักศึกษาญี่ปุ่น 1 คน สัญญา 1 ปี เข้าอยู่ 15 ธ.ค." aria-label="ข้อมูลลูกค้าของห้องนี้" style={{ flex: 1, minWidth: 200 }} />
+                            <button className="btn sm">บันทึก</button>
+                          </form>
+                        </details>
                       </div>
                       <div className="q-acts">
                         {l.status !== "queued" && l.next_call_at && l.next_call_at > now && (
