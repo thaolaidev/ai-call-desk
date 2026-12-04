@@ -11,7 +11,7 @@ import Link from "next/link";
 export const dynamic = "force-dynamic";
 
 const TONE_COLOR: Record<string, string> = {
-  ok: "var(--ok)", cb: "var(--cb)", ne: "var(--ink)", wa: "var(--warn)", bad: "var(--bad)", ac: "var(--accent)", idle: "var(--idle)",
+  ok: "var(--ok)", cb: "var(--cb)", ne: "var(--ink)", wa: "var(--warn)", bad: "var(--bad)", ac: "var(--accent)", idle: "var(--idle)", nr: "#ec8f87", dk: "#8f1d16",
 };
 
 export default async function Dashboard() {
