@@ -34,6 +34,10 @@ export const sipProvider: CallProvider = {
     const { data: phraseRows } = useLive
       ? await db.from("tts_phrases").select("text").order("uses", { ascending: false }).limit(120)
       : { data: null };
+    // ถามเรื่องสัตว์เลี้ยงเฉพาะห้องที่ข้อมูลเดิมบอกว่าเลี้ยงสัตว์ได้ (ถามยืนยันว่ายังรับอยู่ไหม) หรือข้อมูลลูกค้าพูดถึงสัตว์เลี้ยง
+    // ห้องอื่นไม่ถาม (ข้อมูลเดิม "ไม่รับ" ก็คงไว้ตามเดิม)
+    const askPet = lead.pet_friendly === true || /สัตว์|หมา|แมว|สุนัข|\bpets?\b|\bdogs?\b|\bcats?\b/i.test(String((lead as any).customer_note ?? ""));
+    const petKnown = askPet ? null : typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null;
     const audio: Record<string, string> = {};
     // "01" = ท่อนทักทายแบบเดิม (ก่อนแบ่ง 3 ท่อน) ใช้แทนได้จนกว่าจะอัปโหลด 01-1 ถึง 01-3
     for (const r of rows ?? []) if (STEPS[r.step_key] || r.step_key === "01") audio[r.step_key] = bucket.getPublicUrl(r.path).data.publicUrl;
@@ -47,7 +51,8 @@ export const sipProvider: CallProvider = {
         phone: lead.phone,
         mode: "full", // ทั้งห้องทรัพย์ใหม่และทรัพย์เดิมใช้บทโทรชุดเดียวกัน
         // รู้แล้วจากฟอร์ม (Pet : Yes/No) → บอทข้ามคำถามเลี้ยงสัตว์
-        pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
+        pet_known: petKnown,
+        ask_pet: askPet,
         audio,
         // ตอบคำถามนอกบท: ข้อมูลที่ทีมเขียนไว้ (หน้าบทโทร) + ข้อมูลห้องนี้ ให้ AI ใช้ตอบ
         faq: st?.ai_faq_on ? { text: String(st.ai_faq ?? "").slice(0, 6000), customer: (lead as any).customer_note ?? null, condo: lead.condo ?? "", rent: lead.rent ?? null } : null,
@@ -55,7 +60,8 @@ export const sipProvider: CallProvider = {
         live: useLive ? {
           condo: lead.condo ?? "", condo_say: (condo as any)?.tts_text ?? null, rent: lead.rent ?? null,
           segment: lead.segment ?? null, short: false, engine: liveEngine,
-          pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
+          pet_known: petKnown,
+          ask_pet: askPet,
           knowledge: String((st as any)?.ai_faq ?? "").slice(0, 6000),
           customer: (lead as any).customer_note ?? null,
           phrases: (phraseRows ?? []).map((r: any) => String(r.text)),
