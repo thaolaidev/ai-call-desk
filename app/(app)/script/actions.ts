@@ -73,6 +73,9 @@ export async function saveLive(formData: FormData) {
     ai_live_phones: phones.join(", "),
   }).eq("id", 1);
   if (error) throw new Error(`${error.message} · ให้รัน update_0021_live.sql ใน Supabase ก่อน`);
+  const engine = formData.get("ai_live_engine") === "gemini" ? "gemini" : "classic";
+  const { error: e2 } = await sb.from("settings").update({ ai_live_engine: engine }).eq("id", 1);
+  if (e2) throw new Error(`${e2.message} · ให้รัน update_0022_live_engine.sql ใน Supabase ก่อน`);
   revalidatePath("/script");
 }
 

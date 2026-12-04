@@ -20,6 +20,8 @@ export default async function ScriptPage() {
     sb.from("settings").select("ai_live_on, ai_live_phones").eq("id", 1).maybeSingle(),
     sb.from("tts_phrases").select("text, path, uses", { count: "exact" }).order("uses", { ascending: false }).limit(40),
   ]);
+  const { data: engSet, error: engErr } = await sb.from("settings").select("ai_live_engine").eq("id", 1).maybeSingle();
+  const engine = (engSet as any)?.ai_live_engine === "gemini" ? "gemini" : "classic";
   const rows = new Map<string, Row>(((data ?? []) as Row[]).map((r) => [r.step_key, r]));
   const playlist = await loadPlaylist(sb);
   const preview = buildPlaybackList(playlist, "[ชื่อคอนโด]");
@@ -90,6 +92,14 @@ export default async function ScriptPage() {
           <div className="card-b" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {liveErr && <p className="banner err">ให้รัน update_0021_live.sql ใน Supabase ก่อน</p>}
             <p className="hint">ทักทายและถามห้องว่างด้วยเสียงที่อัดไว้ จากนั้น AI คิดคำพูดเองทั้งสาย (ถามห้องว่าง → พร้อมเข้าอยู่ → ราคา → สัตว์เลี้ยง → ต่างชาติ และตอบคำถามจากข้อมูลในกล่อง “ตอบคำถามนอกบท”) พูดด้วยเสียง Botnoi · ประโยคที่เคยแปลงเสียงแล้วเก็บไว้ใช้ซ้ำ ไม่เสียพอยต์ซ้ำ · เจ้าของรอฟังประมาณ 2–4 วินาทีต่อตา (ประโยคที่มีในคลังเร็วกว่า)</p>
+            <fieldset style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "8px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+              <legend className="hint" style={{ padding: "0 4px" }}>รูปแบบการคุย</legend>
+              {engErr && <p className="banner err">ให้รัน update_0022_live_engine.sql ใน Supabase ก่อน</p>}
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}><input type="radio" name="ai_live_engine" value="classic" defaultChecked={engine === "classic"} disabled={!!engErr || !!liveErr} />
+                <span><b>แบบเดิม</b> · เสียง Botnoi + เสียงอัดของบท · AI ถอดเสียงแล้วคิดคำตอบทีละตา</span></label>
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}><input type="radio" name="ai_live_engine" value="gemini" defaultChecked={engine === "gemini"} disabled={!!engErr || !!liveErr} />
+                <span><b>Gemini Live</b> · เสียงผู้หญิงของ Gemini คุยเรียลไทม์ ตอบไวไม่ถึง 1 วินาที เจ้าของพูดแทรกได้ · ไม่ใช้เสียงอัดและ Botnoi · ประมาณ 0.5 บาท/นาที (ทดลอง)</span></label>
+            </fieldset>
             <label className="hint" htmlFor="ai_live_phones">เบอร์ทดลอง: ใส่เบอร์ทีมงาน (คั่นด้วยเว้นวรรคหรือจุลภาค) → ใช้โหมดคุยสดเฉพาะเบอร์เหล่านี้ · เว้นว่าง = ทุกสาย</label>
             <input id="ai_live_phones" name="ai_live_phones" defaultValue={liveSet?.ai_live_phones ?? ""} placeholder="0812345678, 0898765432" disabled={!!liveErr}
               style={{ width: "100%", padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--surface)" }} />

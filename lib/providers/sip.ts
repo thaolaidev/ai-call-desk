@@ -28,6 +28,9 @@ export const sipProvider: CallProvider = {
     const digits = (x: string) => String(x ?? "").replace(/\D/g, "");
     const livePhones = String((st as any)?.ai_live_phones ?? "").split(/[\s,;]+/).map(digits).filter((x) => x.length >= 9);
     const useLive = !!(st as any)?.ai_live_on && (!livePhones.length || livePhones.includes(digits(lead.phone)));
+    // รูปแบบการคุยของโหมดคุยสด (classic | gemini) · ยังไม่ได้รัน update_0022 = ไม่ส่ง (VPS ใช้ค่าใน .env)
+    const { data: engRow } = useLive ? await db.from("settings").select("ai_live_engine").eq("id", 1).maybeSingle() : { data: null };
+    const liveEngine = (engRow as any)?.ai_live_engine ?? null;
     const { data: phraseRows } = useLive
       ? await db.from("tts_phrases").select("text").order("uses", { ascending: false }).limit(120)
       : { data: null };
@@ -51,7 +54,7 @@ export const sipProvider: CallProvider = {
         // โหมดคุยสด (null = ใช้บทตายตัวตามเดิม) · knowledge = ข้อมูลเดียวกับกล่องตอบคำถามนอกบท
         live: useLive ? {
           condo: lead.condo ?? "", condo_say: (condo as any)?.tts_text ?? null, rent: lead.rent ?? null,
-          segment: lead.segment ?? null, short: false,
+          segment: lead.segment ?? null, short: false, engine: liveEngine,
           pet_known: typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null,
           knowledge: String((st as any)?.ai_faq ?? "").slice(0, 6000),
           customer: (lead as any).customer_note ?? null,
