@@ -54,6 +54,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  // ระบบอัตโนมัติรับสาย (ฝากข้อความ / บริการฝากเบอร์โทรกลับ / ประกาศเครือข่าย) → บอทวางทันที · นับเหมือนไม่รับสาย: ยังไม่แน่นอน + โทรซ้ำ
+  if (r.machine) {
+    const heard = typeof r.machine === "string" ? r.machine : "";
+    await applyCallResult(db, {
+      callId: call.id,
+      outcome: "noanswer",
+      durationSec: Number(r.duration_sec) || null,
+      summary: `ระบบอัตโนมัติรับสาย (ฝากข้อความ/บริการเครือข่าย) ไม่ใช่เจ้าของ${heard ? ` · "${heard.slice(0, 80)}"` : ""}`,
+      endedReason: "answered (sip) · machine",
+      transcript: [{ role: "system", text: `ระบบอัตโนมัติรับสาย${heard ? `: ${heard.slice(0, 160)}` : ""}` }],
+      analysis: { call_kind: "machine" },
+    });
+    return NextResponse.json({ ok: true });
+  }
+
   // ถอดเสียงคำตอบไม่ได้ทั้งสาย (เช่น เครดิต Gemini หมด) → ไม่ใช่ "ฟังไม่ชัด" ของเจ้าของ
   // นับเป็นระบบขัดข้อง: ไม่นับครั้ง ไม่ส่งผลเข้าแชท และพักห้องโทรไว้ (รับเข้าคิว) กันโทรเสียเปล่าทุกสาย
   const ans0: any[] = Array.isArray(r.answers) ? r.answers : [];
