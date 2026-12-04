@@ -132,7 +132,11 @@ export async function POST(req: NextRequest) {
   const availText = [...answers].reverse().find((a) => a.step === "avail" && a.text)?.text ?? "";
   const NEG_AVAIL = /ไม่ว่าง|ไม่ได้ว่าง|มี(คน|ผู้)(เช่า|อยู่|จอง)|ผู้เช่า(อยู่|แล้ว)|เช่า(ไป)?แล้ว|ขาย(ไป)?แล้ว|ปล่อย(ไป)?แล้ว|ไม่มีห้อง|ติด(ผู้เช่า|สัญญา|จอง)|จองแล้ว|ไม่(ได้)?(ให้|ปล่อย)เช่า|ไม่เช่า|ประกาศขาย|ขายอย่างเดียว|จะขาย|อยู่เอง/;
   const NEG_SUMMARY = /ห้อง(ยัง)?ไม่ว่าง|ไม่ว่างแล้ว|แจ้งว่าไม่ว่าง|ตอบว่าไม่ว่าง|มี(คน|ผู้)เช่า(แล้ว|อยู่)/;
-  const textSaysNo = NEG_AVAIL.test(availText.replace(/\s+/g, "")) || NEG_SUMMARY.test(String(full?.summary ?? "").replace(/\s+/g, ""));
+  // มีคำปฏิเสธที่ไหนก็ได้ในสาย (ทุกคำตอบของเจ้าของ / สรุปหลังวาง / AI ฟังทั้งสายได้ "ไม่ว่าง") → ห้ามขึ้น "ว่าง"
+  // (ตัวถอดเสียงระหว่างสายมักตกคำว่า "ไม่" เช่น "ไม่ว่างแล้วครับ" → "ว่างแล้วครับ" · ขึ้นว่างผิดแล้วห้องถูกส่งให้ลูกค้า เสียหายมากกว่า)
+  const anyNeg = (answers as any[]).some((a) => a?.text && NEG_AVAIL.test(String(a.text).replace(/\s+/g, "")))
+    || NEG_SUMMARY.test(String(full?.summary ?? "").replace(/\s+/g, "")) || fullOutcome === "not_avail";
+  const textSaysNo = NEG_AVAIL.test(availText.replace(/\s+/g, "")) || anyNeg;
   const textConflict = groupOf(outcome) === "avail" && textSaysNo;
   if (textConflict) outcome = "not_avail";
   // ฟังไม่ชัด แต่คำตอบเรื่องห้องว่างบอกชัดว่ามีผู้เช่าแล้ว/ไม่ว่าง → ไม่ว่าง
@@ -150,12 +154,12 @@ export async function POST(req: NextRequest) {
   const unconfirmedAvail = groupOf(outcome) === "avail" && liveOutcome === "unclear" && !availAnswered;
   if (unconfirmedAvail) outcome = "unclear";
   // เจ้าของตอบว่าว่างระหว่างสาย แต่สรุปหลังวางสายกลับเป็นไม่ว่าง/ไม่ชัด → เชื่อคำของเจ้าของ (ให้ฟังซ้ำ)
-  const keptOwnerYes = ownerYes && (outcome === "not_avail" || outcome === "unclear");
+  const keptOwnerYes = ownerYes && !anyNeg && (outcome === "not_avail" || outcome === "unclear");
   if (keptOwnerYes) outcome = groupOf(liveOutcome) === "avail" ? liveOutcome : "avail";
   // รับสายแล้วเจ้าของวางสายเองก่อนตอบเรื่องห้องว่าง = "ตัดสาย" (เหมือนตัดสายตอนเรียกเข้า)
   //  → ยังไม่แน่นอน + โทรซ้ำ ทั้ง 2 ห้อง (ไม่ใช่ฟังไม่ชัด)
   // ได้ยินว่าว่าง แต่สายจบก่อนได้ผลครบ (วางสาย/ฟังข้ออื่นไม่ชัด) → ว่าง + รอโทรซ้ำ (ถามเรื่องต่างชาติให้ครบรอบหน้า)
-  if (saidAvail && (outcome === "unclear" || outcome === "noanswer")) outcome = "avail";
+  if (saidAvail && !anyNeg && (outcome === "unclear" || outcome === "noanswer")) outcome = "avail";
   const ownerHungUp = r.owner_hangup === true && outcome === "unclear" && !availAnswered;
   // รับสายแล้ววางก่อนตอบ → ยังไม่แน่นอน + โทรซ้ำ (ทั้ง 2 ห้อง) · ใช้ unclear ไม่ใช่ noanswer: เจ้าของรับสายแล้ว ไม่ควรขึ้นว่า "ไม่รับสาย" และไม่สลับไปเบอร์สำรอง
   if (ownerHungUp) outcome = "unclear";
@@ -198,7 +202,7 @@ export async function POST(req: NextRequest) {
         : unconfirmedAvail
         ? `AI ฟังทั้งสายสรุปว่า "${fullOutcome}" แต่ระหว่างสายเจ้าของยังไม่ได้ตอบว่าห้องว่าง — ระบบไม่นับเป็นว่าง จะโทรซ้ำ`
         : textConflict
-        ? `ผลจัดเป็น "ว่าง" แต่คำตอบ/สรุปบอกว่าไม่ว่าง${availText ? ` ("${availText}")` : ""} — ระบบเปลี่ยนเป็นไม่ว่าง ควรฟังเสียงซ้ำ`
+        ? `ผลจัดเป็น "ว่าง" แต่มีคำตอบ/สรุปที่บอกว่าไม่ว่าง${availText ? ` ("${availText}")` : ""} — ระบบใช้ "ไม่ว่าง" ไว้ก่อน (กันห้องถูกส่งให้ลูกค้าผิด) ควรฟังเสียงซ้ำ`
         : conflict ? `ระหว่างสายได้ยินว่า "${liveOutcome}" แต่ฟังทั้งสายได้ "${fullOutcome}" — ควรฟังเสียงซ้ำ` : null,
       answer_text: answers.map((a) => a.text).filter(Boolean).join(" / "),
       owner_questions: Array.isArray(live.owner_questions) && live.owner_questions.length ? live.owner_questions.map(String).join(" · ") : null, // คำถามนอกบทที่ AI ตอบไป
