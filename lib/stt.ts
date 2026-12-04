@@ -99,7 +99,7 @@ export async function classify(fullText: string): Promise<Classified> {
  * Gemini: ฟังไฟล์เสียงทั้งสาย → ถอดเสียง + แยกคำตอบเจ้าของ + จัดผล ในคำขอเดียว
  * ใช้เมื่อมี GEMINI_API_KEY (ถ้าไม่มี ใช้ OpenAI / จับคำ ตามเดิม)
  */
-export async function analyzeWithGemini(audio: ArrayBuffer): Promise<(Classified & { transcript: string }) | null> {
+export async function analyzeWithGemini(audio: ArrayBuffer): Promise<(Classified & { transcript: string; usage?: any; model?: string }) | null> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
@@ -150,11 +150,13 @@ export async function analyzeWithGemini(audio: ArrayBuffer): Promise<(Classified
     current_lease_until: j.current_lease_until ?? null,
     answer_text: String(j.owner_answer ?? ""),
     transcript: String(j.transcript ?? ""),
+    usage: body?.usageMetadata ?? null,
+    model,
   };
 }
 
 /** เลือกตัววิเคราะห์ตามคีย์ที่มี: Gemini → OpenAI → จับคำ */
-export async function analyzeAnswer(audio: ArrayBuffer | null): Promise<Classified & { transcript: string; error: string | null }> {
+export async function analyzeAnswer(audio: ArrayBuffer | null): Promise<Classified & { transcript: string; error: string | null; usage?: any; model?: string }> {
   if (!audio) return { ...classifyByKeywords(""), transcript: "", error: null };
   try {
     const g = await analyzeWithGemini(audio);

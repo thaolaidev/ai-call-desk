@@ -20,7 +20,7 @@ export const STATUS: Record<string, { label: string; tone: "ok" | "cb" | "ne" | 
   dnc:           { label: "ขอไม่ให้โทร", tone: "bad" },
   wrong_number:  { label: "เบอร์ผิด", tone: "bad" },
   noanswer:      { label: "ไม่รับสาย", tone: "wa", fail: true },
-  unclear:       { label: "รับสาย · ฟังไม่ชัด", tone: "wa", fail: true },
+  unclear:       { label: "รับสาย · ยังไม่แน่นอน", tone: "wa", fail: true },
   invalid:       { label: "ติดต่อไม่ได้", tone: "idle", fail: true },
   closed:        { label: "ปิด (โทรครบแล้ว)", tone: "idle" },
   pending:       { label: "กำลังโทร", tone: "ac" },

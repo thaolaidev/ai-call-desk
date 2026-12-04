@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { applyCallResult } from "@/lib/outcome";
 import { analyzeAnswer } from "@/lib/stt";
+import { mergeUsage, usageFromMeta } from "@/lib/aicost";
 import type { Outcome } from "@/lib/status";
 
 export const dynamic = "force-dynamic";
@@ -73,6 +74,14 @@ export async function POST(req: NextRequest) {
   // นับเป็นระบบขัดข้อง: ไม่นับครั้ง ไม่ส่งผลเข้าแชท และพักห้องโทรไว้ (รับเข้าคิว) กันโทรเสียเปล่าทุกสาย
   const ans0: any[] = Array.isArray(r.answers) ? r.answers : [];
   const sttError = r.stt_error ? String(r.stt_error) : null;
+  // ค่า AI ระหว่างสาย (token จาก VPS) · คอลัมน์จาก update_0023 ยังไม่มี = ข้ามเงียบๆ
+  const aiUsage = r.ai_usage && typeof r.ai_usage === "object" ? r.ai_usage : null;
+  if (aiUsage) await db.from("calls").update({ ai_usage: aiUsage }).eq("id", call.id).then(() => null, () => null);
+  // AI ใช้งานไม่ได้ (เครดิตหมด/คีย์ผิด) → ขึ้น popup ในเว็บ · สายที่ AI ทำงานได้ปกติ → ปิด popup
+  const AI_DOWN = /Gemini 40[1-3]|credits|billing|API key|GEMINI_API_KEY|quota|RESOURCE_EXHAUSTED/i;
+  const setAlert = (msg: string | null) => db.from("settings").update(msg ? { ai_alert: msg.slice(0, 300), ai_alert_at: new Date().toISOString() } : { ai_alert: null }).eq("id", 1).then(() => null, () => null);
+  if (sttError && AI_DOWN.test(sttError)) await setAlert(sttError);
+  else if (ans0.some((a) => !a.error && String(a.text ?? "").trim())) await db.from("settings").update({ ai_alert: null }).eq("id", 1).not("ai_alert", "is", null).then(() => null, () => null);
   if (sttError && !ans0.some((a) => !a.error && String(a.text ?? "").trim())) {
     await applyCallResult(db, {
       callId: call.id,
@@ -106,6 +115,8 @@ export async function POST(req: NextRequest) {
     const { error } = await db.storage.from("recordings").upload(recordingPath, buf, { contentType: "audio/mpeg", upsert: true });
     if (error) recordingPath = null;
     full = await analyzeAnswer(buf).catch(() => null);
+    if (full?.error && AI_DOWN.test(full.error)) await setAlert(full.error);
+    if (full?.usage && full.model) await db.from("calls").update({ ai_usage: mergeUsage(aiUsage, usageFromMeta(full.model, full.usage)) }).eq("id", call.id).then(() => null, () => null);
   }
 
   const live = (r.live ?? {}) as Record<string, any>;
@@ -146,7 +157,8 @@ export async function POST(req: NextRequest) {
   // ได้ยินว่าว่าง แต่สายจบก่อนได้ผลครบ (วางสาย/ฟังข้ออื่นไม่ชัด) → ว่าง + รอโทรซ้ำ (ถามเรื่องต่างชาติให้ครบรอบหน้า)
   if (saidAvail && (outcome === "unclear" || outcome === "noanswer")) outcome = "avail";
   const ownerHungUp = r.owner_hangup === true && outcome === "unclear" && !availAnswered;
-  if (ownerHungUp) outcome = "noanswer"; // รับสายแล้ววางก่อนตอบ → ยังไม่แน่นอน + โทรซ้ำ (ทั้ง 2 ห้อง)
+  // รับสายแล้ววางก่อนตอบ → ยังไม่แน่นอน + โทรซ้ำ (ทั้ง 2 ห้อง) · ใช้ unclear ไม่ใช่ noanswer: เจ้าของรับสายแล้ว ไม่ควรขึ้นว่า "ไม่รับสาย" และไม่สลับไปเบอร์สำรอง
+  if (ownerHungUp) outcome = "unclear";
   const pick = (k: string) => live[k] ?? (full?.details as any)?.[k] ?? null;
   // ถ้าระหว่างสายกับหลังจบได้ผลไม่ตรงกัน (เช่น "ยังว่าง" กับ "ไม่ว่าง") → ใช้ผลหลังจบ และติดธงให้แอดมินฟังซ้ำ
   const conflict = disagree || textConflict;

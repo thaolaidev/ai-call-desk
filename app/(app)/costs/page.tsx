@@ -93,6 +93,10 @@ export default async function CostsPage({ searchParams }: { searchParams: SP }) 
       <Top title="ค่าใช้จ่ายค่าโทร" sub={`${rg.label} · นาทีละ ${rate} บาท · คิดตั้งแต่เจ้าของรับสายจนวาง ปัดขึ้นเป็นนาทีทีละสาย`} />
       <div className="view">
         {error && <p className="banner err">{error.message}</p>}
+        <nav className="segtabs" aria-label="ประเภทค่าใช้จ่าย" style={{ marginBottom: 10 }}>
+          <Link href="/costs" className="on" aria-current="page">ค่าโทร</Link>
+          <Link href="/costs/ai">ค่า AI</Link>
+        </nav>
         <nav className="segtabs" aria-label="ห้องโทร">
           {SEG_TABS.map(([k, label]) => (
             <Link key={k} href={link({ seg: k })} className={seg === k ? "on" : ""} aria-current={seg === k ? "page" : undefined}>{label}</Link>
