@@ -10,5 +10,16 @@ export function RangeChips({ base, range }: { base: string; range: number }) {
   );
 }
 export function DemoNote({ what = "GA4" }: { what?: string }) {
-  return <p className="demo-note">ข้อมูลตัวอย่าง (ตัวเลขสมมติ) · จะเป็นข้อมูลจริงเมื่อเชื่อม {what} ที่เมนู <Link href="/marketing/connect">เชื่อมต่อข้อมูล</Link></p>;
+  return <p className="demo-note">ส่วนของ {what} เป็นข้อมูลตัวอย่าง (ตัวเลขสมมติ) · จะเป็นข้อมูลจริงเมื่อเชื่อมที่เมนู <Link href="/marketing/connect">เชื่อมต่อข้อมูล</Link></p>;
+}
+
+/** ป้ายบอกว่าหน้านี้ใช้ข้อมูลจริงหรือตัวอย่าง + แสดงข้อผิดพลาดตอนดึงข้อมูล */
+export function LiveNote({ m, need }: { m: { gaLive: boolean; gscLive: boolean; errors: string[] }; need: ("ga" | "gsc")[] }) {
+  const miss = need.filter((k) => (k === "ga" ? !m.gaLive : !m.gscLive)).map((k) => (k === "ga" ? "GA4" : "Search Console"));
+  return (
+    <>
+      {m.errors.map((e) => <p key={e} className="banner err">ดึงข้อมูลไม่ได้ · {e}</p>)}
+      {miss.length ? <DemoNote what={miss.join(" และ ")} /> : <p className="mhint" style={{ margin: 0 }}>● ข้อมูลจริงจาก {need.map((k) => (k === "ga" ? "GA4" : "Search Console")).join(" + ")} · อัปเดตทุก 10 นาที</p>}
+    </>
+  );
 }
