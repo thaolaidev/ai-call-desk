@@ -1,11 +1,12 @@
 import { Top } from "@/components/Top";
 import { loadMkt } from "@/lib/mkt-live";
+import { contentReady, listArticles } from "@/lib/content-api";
 
 export const dynamic = "force-dynamic";
 
 /** สถานะการเชื่อมต่อข้อมูลการตลาด · ค่าลับทั้งหมดใส่ใน Vercel → Settings → Environment Variables เท่านั้น */
 export default async function Connect() {
-  const m = await loadMkt(7);
+  const [m, ca] = await Promise.all([loadMkt(7), contentReady() ? listArticles(1, 1) : Promise.resolve(null)]);
   const env = (k: string) => !!process.env[k];
   const items = [
     { name: "Google Analytics 4", logo: "GA", color: "#F9AB00", ok: m.gaLive, err: m.errors.find((e) => e.startsWith("GA4")), set: env("GA4_PROPERTY_ID") && env("GOOGLE_SA_EMAIL") && env("GOOGLE_SA_KEY"), use: "คนเข้าเว็บ แหล่งที่มา หน้ายอดนิยม conversion",
@@ -17,9 +18,9 @@ export default async function Connect() {
     { name: "Meta Ads", logo: "f", color: "#1877F2", ok: env("META_ADS_TOKEN") && env("META_AD_ACCOUNT"), err: undefined as string | undefined, set: false, use: "ค่าโฆษณา lead ต้นทุนต่อ lead",
       vars: ["META_ADS_TOKEN", "META_AD_ACCOUNT (act_xxxxxxxx)"],
       steps: ["Business Manager → ผู้ใช้ระบบ (System User) → สร้าง token สิทธิ์ ads_read", "คัดลอก Ad Account ID"] },
-    { name: "ระบบบทความ thaolai.com", logo: "T", color: "#793807", ok: env("THAOLAI_CONTENT_API") && env("THAOLAI_CONTENT_KEY"), err: undefined as string | undefined, set: false, use: "เผยแพร่บทความจากที่นี่ขึ้น thaolai.com/blog",
+    { name: "ระบบบทความ thaolai.com", logo: "T", color: "#793807", ok: !!ca?.ok, err: ca && !ca.ok ? `ระบบบทความ: ${ca.error.message}` : (undefined as string | undefined), set: contentReady(), use: "เผยแพร่บทความจากที่นี่ขึ้น thaolai.com/blog",
       vars: ["THAOLAI_CONTENT_API", "THAOLAI_CONTENT_KEY"],
-      steps: ["รอ dev ทำ API ตามเอกสาร “สเปก API รับบทความ thaolai.com”", "dev ส่ง URL ของ API + key ให้ใส่ใน Vercel"] },
+      steps: ["THAOLAI_CONTENT_API = base URL ของ API เช่น https://thaolai.com/api/content (ไม่ต้องมี / ท้าย)", "THAOLAI_CONTENT_KEY = API key ที่ dev ให้ (ห้ามส่งทางแชท)", "รันไฟล์ update_0024_mkt_posts.sql ใน Supabase หนึ่งครั้ง (ตารางเก็บบทความ)"] },
   ];
   return (
     <>

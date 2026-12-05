@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Top } from "@/components/Top";
 import { createClient } from "@/lib/supabase/server";
-import { POSTS, fmt } from "@/lib/mkt-demo";
+import { fmt } from "@/lib/mkt-demo";
 import { loadMkt } from "@/lib/mkt-live";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +23,10 @@ export default async function Keywords() {
   }
   const asked = [...counts.values()].sort((a, b) => b.n - a.n).slice(0, 30);
   const m = await loadMkt(30);
-  const covered = (kw: string) => m.gscLive ? undefined : POSTS.find((p) => p.kw && kw.includes(p.kw.split(" ")[0]));
+  const { data: mine } = await sb.from("mkt_posts").select("id,keyword,title").neq("status", "deleted");
+  const posts = (mine ?? []) as { id: string; keyword: string | null; title: string }[];
+  // มีบทความที่ตั้งคีย์เวิร์ดนี้ หรือชื่อบทความมีคำนี้แล้ว
+  const covered = (kw: string) => { const k = kw.trim().toLowerCase(); return posts.find((p) => (p.keyword ?? "").trim().toLowerCase() === k || p.title.toLowerCase().includes(k)); };
   const gaps = m.queries.filter((q) => q.pos > 3).map((q) => ({ ...q, post: covered(q.q) })).sort((a, b) => b.imp - a.imp).slice(0, 30);
   return (
     <>
@@ -44,7 +47,7 @@ export default async function Keywords() {
             <div className="card-h"><h3>🔎 คนค้นใน Google</h3><span className="mhint">{m.gscLive ? "ข้อมูลจริง · Search Console 30 วัน" : "ข้อมูลตัวอย่าง · Search Console"}</span></div>
             <div className="tbl-wrap"><table className="mtbl"><thead><tr><th>คีย์เวิร์ด</th><th className="num">ขึ้นใน Google</th><th className="num">อันดับ</th><th>บทความ</th></tr></thead>
               <tbody>{gaps.map((g) => <tr key={g.q}><td>{g.q}</td><td className="num">{fmt(g.imp)}</td><td className="num">{g.pos.toFixed(1)}</td>
-                <td>{g.post ? <Link className="pill ok" href={`/marketing/posts/new?edit=${g.post.slug}`}>มีแล้ว · ปรับ</Link> : <Link className="btn sm" href={`/marketing/posts/new?kw=${encodeURIComponent(g.q)}`}>ยังไม่มี · เขียน</Link>}</td></tr>)}</tbody></table></div>
+                <td>{g.post ? <Link className="pill ok" href={`/marketing/posts/new?edit=${g.post.id}`}>มีแล้ว · ปรับ</Link> : <Link className="btn sm" href={`/marketing/posts/new?kw=${encodeURIComponent(g.q)}`}>ยังไม่มี · เขียน</Link>}</td></tr>)}</tbody></table></div>
           </div>
         </div>
       </div>
