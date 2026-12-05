@@ -125,7 +125,11 @@ export async function POST(req: NextRequest) {
       // ฟอร์มห้องชมพู "Pet : Yes/No" → จำไว้กับห้อง: บอทไม่ต้องถามเรื่องสัตว์เลี้ยง และส่งผลกลับไปตั้งปุ่ม Pet friendly
       // (คอลัมน์จาก update_0019_pet.sql — ยังไม่ได้รัน = ข้ามเงียบๆ)
       if (!error && typeof r.pet_friendly === "boolean" && r.id != null) {
-        await db.from("leads").update({ pet_friendly: r.pet_friendly }).eq("external_id", String(r.id)).then(() => null, () => null);
+        await db.from("leads").update({ pet_friendly: r.pet_friendly, pet_ask: null }).eq("external_id", String(r.id)).then(() => null, () => null);
+      }
+      // "Pet : ไม่แน่ใจ" → ให้บอทถาม (คอลัมน์จาก update_0025_pet_ask.sql — ยังไม่ได้รัน = ข้ามเงียบๆ)
+      if (!error && r.pet_unsure === true && r.id != null) {
+        await db.from("leads").update({ pet_ask: true }).eq("external_id", String(r.id)).then(() => null, () => null);
       }
       // ข้อมูลลูกค้าของห้องนี้ ("Customer :" ในฟอร์ม) → AI ใช้ตอบเจ้าของ (คอลัมน์จาก update_0021_live.sql)
       if (!error && r.customer_note && r.id != null) {

@@ -34,11 +34,10 @@ export const sipProvider: CallProvider = {
     const { data: phraseRows } = useLive
       ? await db.from("tts_phrases").select("text").order("uses", { ascending: false }).limit(120)
       : { data: null };
-    // ถามเรื่องสัตว์เลี้ยง:
-    //  - ห้องเขียว (Check สถานะห้อง): ถามเฉพาะห้องที่ข้อมูลเดิมบอกว่าเลี้ยงสัตว์ได้ (ยืนยันว่ายังรับอยู่ไหม)
-    //  - ห้องชมพู (Check ทรัพย์ใหม่): ฟอร์ม Pet = ได้ / ไม่แน่ใจ (หรือไม่ได้ใส่) → ถาม · Pet = ไม่ → ไม่ถาม
-    //  - ข้อมูลลูกค้าพูดถึงสัตว์เลี้ยง → ถาม
-    const askPet = lead.pet_friendly === true || (lead.segment === "new" && lead.pet_friendly !== false) || /สัตว์|หมา|แมว|สุนัข|\bpets?\b|\bdogs?\b|\bcats?\b/i.test(String((lead as any).customer_note ?? ""));
+    // ถามเรื่องสัตว์เลี้ยง (ไม่ได้เขียนเรื่องสัตว์เลี้ยงไว้ = ไม่ถาม):
+    //  - ห้องเขียว (Check สถานะห้อง): ถามเฉพาะห้องที่ข้อมูลเดิมบอกว่าเลี้ยงสัตว์ได้
+    //  - ห้องชมพู (Check ทรัพย์ใหม่): ฟอร์ม Pet = ได้ หรือ ไม่แน่ใจ → ถาม · Pet = ไม่ หรือไม่ได้ใส่ → ไม่ถาม
+    const askPet = lead.pet_friendly === true || (lead.segment === "new" && (lead as any).pet_ask === true && lead.pet_friendly !== false);
     const petKnown = askPet ? null : typeof lead.pet_friendly === "boolean" ? lead.pet_friendly : null;
     const audio: Record<string, string> = {};
     // "01" = ท่อนทักทายแบบเดิม (ก่อนแบ่ง 3 ท่อน) ใช้แทนได้จนกว่าจะอัปโหลด 01-1 ถึง 01-3

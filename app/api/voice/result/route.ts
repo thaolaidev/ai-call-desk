@@ -4,6 +4,7 @@ import { applyCallResult } from "@/lib/outcome";
 import { analyzeAnswer } from "@/lib/stt";
 import { mergeUsage, usageFromMeta } from "@/lib/aicost";
 import type { Outcome } from "@/lib/status";
+import { raiseAiAlert, clearAiAlert } from "@/lib/ai-alert";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -79,9 +80,10 @@ export async function POST(req: NextRequest) {
   if (aiUsage) await db.from("calls").update({ ai_usage: aiUsage }).eq("id", call.id).then(() => null, () => null);
   // AI ใช้งานไม่ได้ (เครดิตหมด/คีย์ผิด) → ขึ้น popup ในเว็บ · สายที่ AI ทำงานได้ปกติ → ปิด popup
   const AI_DOWN = /Gemini 40[1-3]|credits|billing|API key|GEMINI_API_KEY|quota|RESOURCE_EXHAUSTED/i;
-  const setAlert = (msg: string | null) => db.from("settings").update(msg ? { ai_alert: msg.slice(0, 300), ai_alert_at: new Date().toISOString() } : { ai_alert: null }).eq("id", 1).then(() => null, () => null);
-  if (sttError && AI_DOWN.test(sttError)) await setAlert(sttError);
-  else if (ans0.some((a) => !a.error && String(a.text ?? "").trim())) await db.from("settings").update({ ai_alert: null }).eq("id", 1).not("ai_alert", "is", null).then(() => null, () => null);
+  // เครดิตหมด/คีย์ผิด → popup ในเว็บ + แจ้ง LINE แอดมิน (ห้องโทรถูกพักด้านล่าง) · สายที่ AI ฟังได้ปกติ → ล้างแจ้งเตือน
+  const setAlert = (msg: string, roomsPaused = false) => raiseAiAlert(db, msg, { roomsPaused }).catch(() => null);
+  if (sttError && AI_DOWN.test(sttError)) await setAlert(sttError, /Gemini 40[1-3]|credits|billing|API key|GEMINI_API_KEY/i.test(sttError));
+  else if (ans0.some((a) => !a.error && String(a.text ?? "").trim())) await clearAiAlert(db).catch(() => null);
   if (sttError && !ans0.some((a) => !a.error && String(a.text ?? "").trim())) {
     await applyCallResult(db, {
       callId: call.id,
