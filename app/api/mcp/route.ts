@@ -6,6 +6,7 @@
  */
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
+import { verify as verifyOAuth, CORS } from "@/lib/oauth";
 import { TOOLS as READ_TOOLS } from "@/lib/mcp-tools";
 import { CONTENT_TOOLS, type McpTool } from "@/lib/mcp-content";
 
@@ -50,7 +51,15 @@ function authed(req: Request) {
   const h = req.headers.get("authorization") ?? "";
   const got = (h.match(/^Bearer\s+(.+)$/i)?.[1] ?? req.headers.get("x-api-key") ?? new URL(req.url).searchParams.get("key") ?? "").trim();
   const a = Buffer.from(got), b = Buffer.from(want);
-  return a.length === b.length && timingSafeEqual(a, b);
+  if (a.length === b.length && timingSafeEqual(a, b)) return true;
+  return !!verifyOAuth(got, "access"); // token จากการ "ลงชื่อเข้าใช้" (OAuth) ของ Cursor / Claude ฯลฯ
+}
+
+/** 401 + บอกที่อยู่หน้าตั้งค่า OAuth (ไคลเอนต์ที่รองรับจะพาไปหน้า "อนุญาต" เอง) */
+function unauthorized(req: Request) {
+  const o = new URL(req.url).origin;
+  return NextResponse.json(fail(null, -32001, "Unauthorized: ลงชื่อเข้าใช้ (OAuth) หรือส่ง header Authorization: Bearer <MCP_TOKEN> หรือต่อท้าย URL ด้วย ?key=<MCP_TOKEN>"),
+    { status: 401, headers: { ...CORS, "www-authenticate": `Bearer resource_metadata="${o}/.well-known/oauth-protected-resource"` } });
 }
 
 const ok = (id: unknown, result: unknown) => ({ jsonrpc: "2.0", id, result });
@@ -88,7 +97,7 @@ async function handle(msg: any): Promise<object | null> {
 }
 
 export async function POST(req: Request) {
-  if (!authed(req)) return NextResponse.json(fail(null, -32001, "Unauthorized: ส่ง header Authorization: Bearer <MCP_TOKEN> หรือต่อท้าย URL ด้วย ?key=<MCP_TOKEN>"), { status: 401 });
+  if (!authed(req)) return unauthorized(req);
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json(fail(null, -32700, "Parse error"), { status: 400 }); }
   if (Array.isArray(body)) {
@@ -101,9 +110,10 @@ export async function POST(req: Request) {
 
 /** server นี้ไม่ส่งข้อความหา client เอง (ไม่มี SSE stream) */
 export async function GET(req: Request) {
-  if (!authed(req)) return NextResponse.json(fail(null, -32001, "Unauthorized"), { status: 401 });
+  if (!authed(req)) return unauthorized(req);
   return new NextResponse(null, { status: 405, headers: { allow: "POST" } });
 }
+export function OPTIONS() { return new NextResponse(null, { status: 204, headers: CORS }); }
 export async function DELETE() {
   return new NextResponse(null, { status: 405, headers: { allow: "POST" } });
 }

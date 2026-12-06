@@ -2,10 +2,11 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
-  // ไคลเอนต์ MCP (Cursor / Grok ฯลฯ) มาถามหาหน้าตั้งค่า OAuth → ตอบ 404 แบบ JSON (ระบบนี้ใช้ token ใน header ไม่มี OAuth)
+  // ไคลเอนต์ MCP (Cursor / Claude ฯลฯ) มาถามหาค่าตั้งค่า OAuth → ให้ route ใน app/.well-known ตอบเป็น JSON
   // ไม่งั้นจะโดนพาไปหน้า /login (HTML) แล้วไคลเอนต์ขึ้น error ว่าได้หน้าเว็บแทนค่าตั้งค่า
+  if (/^\/\.well-known\/(oauth-authorization-server|oauth-protected-resource|openid-configuration)/.test(request.nextUrl.pathname)) return NextResponse.next();
   if (request.nextUrl.pathname.startsWith("/.well-known/")) {
-    return NextResponse.json({ error: "not_found", message: "This MCP server uses a static bearer token (Authorization header), not OAuth." }, { status: 404 });
+    return NextResponse.json({ error: "not_found", message: "not found" }, { status: 404 });
   }
   let response = NextResponse.next({ request });
 
@@ -34,6 +35,7 @@ export async function middleware(request: NextRequest) {
   if (!user && !path.startsWith("/login") && !path.startsWith("/api")) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    url.search = path.startsWith("/oauth/") ? `?next=${encodeURIComponent(path + request.nextUrl.search)}` : "";
     return NextResponse.redirect(url);
   }
   return response;
