@@ -1,42 +1,18 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { putArticle, deleteArticle, listArticles, uploadMedia, htmlToMd, type Post, type ApiErr } from "@/lib/content-api";
+import { deleteArticle, listArticles, uploadMedia, htmlToMd, type Post } from "@/lib/content-api";
 
-/** ข้อมูลจากหน้าเขียนบทความ */
-export type PostInput = {
-  id?: string | null; title: string; slug: string; keyword: string; meta: string; answer: string; content: string;
-  category: string; tags: string; cover_url: string; cover_alt: string; related_condos: string; faqs: { q: string; a: string }[];
-  noindex: boolean; publish_at: string | null; score: number;
-};
-export type ActionResult = { ok: boolean; id?: string; message?: string; fields?: Record<string, string>; url?: string | null };
+export type { PostInput, ActionResult } from "@/lib/posts";
+import { savePostRow, publishSaved, unpublishSaved, missingForPublish, apiFail, type PostInput, type ActionResult } from "@/lib/posts";
 
-const list = (s: string) => s.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 const refresh = () => { revalidatePath("/marketing/posts"); revalidatePath("/marketing/calendar"); revalidatePath("/marketing/keywords"); };
 
 async function save(input: PostInput, status?: Post["status"]): Promise<{ post?: Post; error?: ActionResult }> {
   const sb = await createClient();
   const { data: auth } = await sb.auth.getUser();
-  const row = {
-    title: input.title.trim(), slug: input.slug.trim().toLowerCase(), keyword: input.keyword.trim() || null, meta: input.meta.trim() || null,
-    answer: input.answer.trim() || null, content: input.content, category: input.category, tags: list(input.tags).slice(0, 10),
-    cover_url: input.cover_url.trim() || null, cover_alt: input.cover_alt.trim() || null, related_condos: list(input.related_condos),
-    faqs: input.faqs.filter((f) => f.q.trim() || f.a.trim()), noindex: !!input.noindex,
-    publish_at: input.publish_at ? new Date(input.publish_at).toISOString() : null, score: Math.round(input.score) || null,
-    updated_by: auth.user?.email ?? null, updated_at: new Date().toISOString(), ...(status ? { status } : {}),
-  };
-  if (row.slug && !/^[a-z0-9-]{1,100}$/.test(row.slug)) return { error: { ok: false, message: "slug ใช้ได้แค่ a–z 0–9 และ -", fields: { slug: "ใช้ได้แค่ a–z 0–9 และ - (ไม่เกิน 100 ตัว)" } } };
-  const q = input.id ? sb.from("mkt_posts").update(row).eq("id", input.id) : sb.from("mkt_posts").insert(row);
-  const { data, error } = await q.select("*").single();
-  if (error) {
-    if (/mkt_posts_slug_uidx|duplicate key/.test(error.message)) return { error: { ok: false, message: "slug นี้มีบทความอื่นใช้แล้ว", fields: { slug: "มีบทความอื่นใช้ slug นี้แล้ว" } } };
-    if (/mkt_posts/.test(error.message) && /does not exist|schema cache/.test(error.message)) return { error: { ok: false, message: "ยังไม่ได้สร้างตาราง mkt_posts — รัน update_0024_mkt_posts.sql ใน Supabase ก่อน" } };
-    return { error: { ok: false, message: error.message } };
-  }
-  return { post: data as Post };
+  return savePostRow(sb, input, status, auth.user?.email ?? null);
 }
-
-const apiFail = (id: string, e: ApiErr): ActionResult => ({ ok: false, id, message: e.message, fields: e.fields });
 
 /** บันทึกร่าง / ส่งตรวจ (เก็บที่นี่อย่างเดียว ยังไม่ขึ้นเว็บ) · ถ้าบทความเคยขึ้นเว็บแล้ว ยังแสดงบนเว็บต่อ (แก้แล้วต้องกดเผยแพร่อีกครั้ง) */
 export async function savePost(input: PostInput, mode: "draft" | "review" = "draft"): Promise<ActionResult> {
@@ -54,42 +30,22 @@ export async function savePost(input: PostInput, mode: "draft" | "review" = "dra
 
 /** เผยแพร่ขึ้น thaolai.com (ตอนนี้ หรือ ตั้งเวลาเมื่อ publish_at อยู่ในอนาคต) */
 export async function publishPost(input: PostInput): Promise<ActionResult> {
-  const miss: Record<string, string> = {};
-  if (!input.title.trim()) miss.title = "ต้องมีชื่อบทความ";
-  if (!input.slug.trim()) miss.slug = "ต้องมี slug";
-  if (!input.content.trim()) miss.content = "ต้องมีเนื้อหา";
-  if (input.cover_url.trim() && !input.cover_alt.trim()) miss.cover_alt = "มีรูปปกแล้วต้องมีคำอธิบายรูป (alt)";
+  const miss = missingForPublish(input);
   if (Object.keys(miss).length) return { ok: false, id: input.id ?? undefined, message: "กรอกข้อมูลให้ครบก่อนเผยแพร่", fields: miss };
-  const future = !!input.publish_at && new Date(input.publish_at).getTime() > Date.now() + 60_000;
   const { post, error } = await save(input);
   if (error) return error;
-  const sb = await createClient();
-  const r = await putArticle(post!, "published");
-  if (!r.ok) {
-    await sb.from("mkt_posts").update({ sync_error: r.error.message }).eq("id", post!.id);
-    refresh();
-    return apiFail(post!.id, r.error);
-  }
-  await sb.from("mkt_posts").update({
-    status: future ? "scheduled" : "published", remote_url: r.data?.url ?? post!.remote_url, synced_at: new Date().toISOString(), sync_error: null,
-    publish_at: post!.publish_at ?? r.data?.published_at ?? new Date().toISOString(),
-  }).eq("id", post!.id);
+  const r = await publishSaved(await createClient(), post!);
   refresh();
-  return { ok: true, id: post!.id, url: r.data?.url ?? null, message: future ? "ตั้งเวลาเผยแพร่แล้ว" : "เผยแพร่ขึ้น thaolai.com แล้ว" };
+  return r;
 }
 
 /** ถอดจากเว็บ (ส่งเป็น draft = ไม่แสดงสาธารณะ ไม่อยู่ใน sitemap) แต่ยังเก็บบทความไว้แก้ต่อ */
 export async function unpublishPost(input: PostInput): Promise<ActionResult> {
   const { post, error } = await save(input);
   if (error) return error;
-  const sb = await createClient();
-  if (post!.synced_at) {
-    const r = await putArticle(post!, "draft");
-    if (!r.ok) { await sb.from("mkt_posts").update({ sync_error: r.error.message }).eq("id", post!.id); refresh(); return apiFail(post!.id, r.error); }
-  }
-  await sb.from("mkt_posts").update({ status: "draft", synced_at: new Date().toISOString(), sync_error: null }).eq("id", post!.id);
+  const r = await unpublishSaved(await createClient(), post!);
   refresh();
-  return { ok: true, id: post!.id, message: "ถอดบทความออกจากเว็บแล้ว (ยังเก็บร่างไว้)" };
+  return r;
 }
 
 /** ลบบทความ · ถ้าเคยขึ้นเว็บ ลบบน thaolai.com ด้วย (redirectTo = ทำ 301 ไปหน้าอื่น) */

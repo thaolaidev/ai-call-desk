@@ -2,11 +2,14 @@
  * MCP server ของระบบห้องโทร AI (Streamable HTTP แบบ stateless · ตอบเป็น JSON)
  * URL: https://<โดเมนเว็บ>/api/mcp · ยืนยันตัวด้วย header  Authorization: Bearer <MCP_TOKEN>
  * (สำรอง: ?key=<MCP_TOKEN> สำหรับ client ที่ใส่ header ไม่ได้)
- * เครื่องมือทั้งหมดอ่านอย่างเดียว — ดู lib/mcp-tools.ts
+ * เครื่องมืออ่านข้อมูล: lib/mcp-tools.ts · เขียน/เผยแพร่บทความ: lib/mcp-content.ts
  */
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
-import { TOOLS } from "@/lib/mcp-tools";
+import { TOOLS as READ_TOOLS } from "@/lib/mcp-tools";
+import { CONTENT_TOOLS, type McpTool } from "@/lib/mcp-content";
+
+const TOOLS: McpTool[] = [...READ_TOOLS, ...CONTENT_TOOLS];
 import { createAdminClient } from "@/lib/supabase/admin";
 import { alertKind } from "@/lib/ai-alert";
 
@@ -18,7 +21,8 @@ const INFO = { name: "thaolai-ai-call-desk", title: "ระบบห้องโ
 const INSTRUCTIONS =
   "ระบบโทรเช็กสถานะห้องเช่ากับเจ้าของคอนโดของ Thaolai.com (เท่าไหร่ดอทคอม) · มี 2 ห้องโทร: 'Check สถานะห้อง' (ทรัพย์เดิม) และ 'Check ทรัพย์ใหม่' · " +
   "ใช้ get_overview สำหรับภาพรวมวันนี้, list_calls / get_call สำหรับผลสาย, search_leads / get_lead สำหรับห้อง, marketing_overview สำหรับ GA4/Search Console · " +
-  "ข้อมูลทั้งหมดอ่านได้อย่างเดียว เวลาเป็นเวลาไทย จำนวนเงินเป็นบาท ตอบผู้ใช้เป็นภาษาไทย";
+  "เขียนบทความขึ้นเว็บ: เรียก content_guidelines ก่อน → save_post (ได้คะแนน SEO + สิ่งที่ต้องแก้) → แก้จนผ่านเกณฑ์ → publish_post · " +
+  "ข้อมูลระบบโทรอ่านได้อย่างเดียว เวลาเป็นเวลาไทย จำนวนเงินเป็นบาท ตอบผู้ใช้เป็นภาษาไทย";
 
 /** แจ้งเตือนที่ค้างอยู่ (เช่น เครดิต Gemini หมด) → ใส่ให้ Grok รู้ทุกครั้งที่ต่อ MCP โดยไม่ต้องเรียกเครื่องมือ */
 let alertCache: { t: number; v: string | null } = { t: 0, v: null };
@@ -64,7 +68,7 @@ async function handle(msg: any): Promise<object | null> {
     }
     case "ping": return ok(id, {});
     case "tools/list":
-      return ok(id, { tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: true, openWorldHint: false } })) });
+      return ok(id, { tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.readOnly === false ? { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } : { readOnlyHint: true, openWorldHint: false } })) });
     case "tools/call": {
       const t = TOOLS.find((x) => x.name === params?.name);
       if (!t) return fail(id, -32602, `ไม่มีเครื่องมือชื่อ ${params?.name}`);

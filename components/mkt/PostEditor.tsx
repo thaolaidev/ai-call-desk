@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState, useTransition } from "react";
+import { seoCheck, words, toSlug } from "@/lib/seo-score";
 import { savePost, publishPost, unpublishPost, deletePost, uploadImage, type PostInput, type ActionResult } from "@/app/(app)/marketing/posts/actions";
 
 type Faq = { q: string; a: string };
@@ -9,14 +10,6 @@ export type EditorInit = {
   publish_at: string | null; status: string; remote_url: string | null; sync_error: string | null; synced_at: string | null;
 };
 
-/** นับคำ (ภาษาไทยไม่มีเว้นวรรค → ใช้ตัวตัดคำของเบราว์เซอร์) */
-function words(t: string): number {
-  try {
-    const seg = new (Intl as any).Segmenter("th", { granularity: "word" });
-    let n = 0; for (const s of seg.segment(t)) if (s.isWordLike) n++; return n;
-  } catch { return t.split(/\s+/).filter(Boolean).length; }
-}
-const toSlug = (t: string) => t.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 75);
 /** ISO → ค่าในช่อง datetime-local (เวลาเครื่องผู้ใช้) */
 const toLocal = (iso: string | null) => { if (!iso) return ""; const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
 const STATUS_TXT: Record<string, [string, string]> = {
@@ -35,32 +28,9 @@ export function PostEditor({ init, categories, apiReady }: { init: EditorInit; c
   const [upl, setUpl] = useState("");
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
 
-  const kw = f.keyword.trim().toLowerCase();
-  const has = (t: string) => !!kw && t.toLowerCase().includes(kw);
-  const firstPara = (f.answer.trim() || f.content.split(/\n\s*\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("#")) || "");
-  const nWords = useMemo(() => words(f.content), [f.content]);
-  const h2 = (f.content.match(/^##\s+.+/gm) ?? []).length;
-  const links = (f.content.match(/\]\((\/|https?:\/\/(www\.)?thaolai\.com)/g) ?? []).length;
-  const faqOk = faqs.filter((x) => x.q.trim() && x.a.trim()).length;
-  const slug = f.slug || toSlug(f.title);
-
-  const checks: { ok: boolean | "wa"; t: string; grp: string }[] = [
-    { grp: "SEO", ok: !!kw, t: "ตั้งคีย์เวิร์ดหลักแล้ว" },
-    { grp: "SEO", ok: f.title.length >= 30 && f.title.length <= 60 ? true : f.title ? "wa" : false, t: `ชื่อบทความ 30–60 ตัวอักษร (ตอนนี้ ${f.title.length})` },
-    { grp: "SEO", ok: has(f.title), t: "มีคีย์เวิร์ดในชื่อบทความ" },
-    { grp: "SEO", ok: f.meta.length >= 70 && f.meta.length <= 160 ? true : f.meta ? "wa" : false, t: `คำอธิบาย (meta) 70–160 ตัวอักษร (ตอนนี้ ${f.meta.length})` },
-    { grp: "SEO", ok: has(f.meta), t: "มีคีย์เวิร์ดในคำอธิบาย" },
-    { grp: "SEO", ok: /^[a-z0-9-]{3,100}$/.test(slug), t: "URL (slug) เป็นภาษาอังกฤษตัวเล็ก ใช้ - คั่น" },
-    { grp: "SEO", ok: has(firstPara), t: "มีคีย์เวิร์ดในย่อหน้าแรก" },
-    { grp: "SEO", ok: nWords >= 800 ? true : nWords >= 400 ? "wa" : false, t: `ความยาว 800 คำขึ้นไป (ตอนนี้ ${nWords})` },
-    { grp: "SEO", ok: h2 >= 2, t: `มีหัวข้อย่อย (## ) อย่างน้อย 2 (ตอนนี้ ${h2})` },
-    { grp: "SEO", ok: links >= 1, t: `ลิงก์ไปหน้าอื่นใน thaolai.com (ตอนนี้ ${links})` },
-    { grp: "SEO", ok: !!f.cover_url && !!f.cover_alt, t: "มีรูปปก + คำอธิบายรูป (alt)" },
-    { grp: "AEO", ok: !!f.answer && words(f.answer) <= 60, t: "มีคำตอบสั้น ไม่เกิน 60 คำ (AI ดึงไปตอบ)" },
-    { grp: "AEO", ok: faqOk >= 3 ? true : faqOk ? "wa" : false, t: `FAQ อย่างน้อย 3 ข้อ (ตอนนี้ ${faqOk})` },
-    { grp: "AEO", ok: /\?|ไหม|อะไร|อย่างไร|ยังไง|เท่าไหร่/.test(f.title), t: "ชื่อบทความเป็นคำถามที่คนค้นหา" },
-  ];
-  const score = Math.round((checks.reduce((a, c) => a + (c.ok === true ? 1 : c.ok === "wa" ? 0.5 : 0), 0) / checks.length) * 100);
+  const { checks, score, nWords, h2, links, faqOk, slug } = useMemo(
+    () => seoCheck({ keyword: f.keyword, title: f.title, slug: f.slug, meta: f.meta, answer: f.answer, content: f.content, cover_url: f.cover_url, cover_alt: f.cover_alt, faqs }),
+    [f.keyword, f.title, f.slug, f.meta, f.answer, f.content, f.cover_url, f.cover_alt, faqs]);
   const tone = score >= 80 ? "ok" : score >= 60 ? "wa" : "bad";
   const cnt = (n: number, max: number) => <span className={`cnt ${n > max ? "over" : ""}`}>{n}/{max}</span>;
   const err = (k: string) => errs[k] ? <span className="mhint" style={{ color: "var(--bad)" }}>{errs[k]}</span> : null;

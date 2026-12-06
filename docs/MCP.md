@@ -36,3 +36,13 @@ curl https://api.x.ai/v1/responses -H "Authorization: Bearer $XAI_API_KEY" -H "C
 curl -s https://<โดเมน>/api/mcp -H "Authorization: Bearer $THAOLAI_MCP_TOKEN" -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_overview","arguments":{}}}'
 ```
+
+## เขียนและเผยแพร่บทความ (v174)
+เครื่องมือ: content_guidelines · get_post · save_post · publish_post · unpublish_post
+ลำดับ: content_guidelines → save_post (ได้คะแนน SEO + to_fix) → แก้จนผ่าน → publish_post
+ตั้งค่า (ไม่บังคับ):
+- `MCP_MIN_SEO_SCORE` คะแนนขั้นต่ำก่อนเผยแพร่ (ค่าเริ่มต้น 70)
+- `MCP_CAN_PUBLISH=false` ให้ AI ทำได้แค่ส่ง "รอตรวจ" แล้วคนกดเผยแพร่เอง (ค่าเริ่มต้น true = AI เผยแพร่ได้)
+AI แก้/ถอดบทความที่คนในทีมเผยแพร่ไม่ได้ · บทความที่ AI ทำมีผู้แก้ล่าสุด = mcp
+
+ตัวอย่างสั่งบอท: "เขียนบทความเรื่อง ปล่อยเช่าคอนโดต้องเสียภาษีอะไรบ้าง ตามหลัก SEO แล้วเผยแพร่ขึ้นเว็บ"
