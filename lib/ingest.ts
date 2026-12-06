@@ -93,8 +93,13 @@ export async function ingestLeads(db: SupabaseClient, items: any[]): Promise<Ing
 
     if (existing) {
       if (existing.external_id && r.external_id && existing.external_id !== r.external_id) {
-        result.skipped.push({ external_id: r.external_id, reason: `เบอร์+คอนโดซ้ำกับทรัพย์ ${existing.external_id}` });
-        continue;
+        // ห้องเดิมที่เข้ามาจากข้อความในห้องชมพู (msg-…) ตอนนี้มีการ์ดทรัพย์ในหลังบ้านแล้ว (เช่น ทีมค้นหาในห้องเขียว)
+        // → ใช้ลีดเดิม ย้ายไปผูกกับการ์ดใหม่ แล้วโทรตามที่ขอ (ไม่ข้ามว่า "ซ้ำ")
+        // ทรัพย์หลังบ้าน 2 รายการที่เบอร์+คอนโดเดียวกัน (เจ้าของมีหลายห้อง) ยังข้ามเหมือนเดิม กันผลไปผิดห้อง
+        if (!String(existing.external_id).startsWith("msg-")) {
+          result.skipped.push({ external_id: r.external_id, reason: `เบอร์+คอนโดซ้ำกับทรัพย์ ${existing.external_id}` });
+          continue;
+        }
       }
       const calledRecently = existing.last_called_at && Date.parse(existing.last_called_at) > now - DAY;
       const autoRequeue = stale && existing.status !== "new" && !calledRecently;
