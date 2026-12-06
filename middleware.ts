@@ -2,6 +2,11 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
+  // ไคลเอนต์ MCP (Cursor / Grok ฯลฯ) มาถามหาหน้าตั้งค่า OAuth → ตอบ 404 แบบ JSON (ระบบนี้ใช้ token ใน header ไม่มี OAuth)
+  // ไม่งั้นจะโดนพาไปหน้า /login (HTML) แล้วไคลเอนต์ขึ้น error ว่าได้หน้าเว็บแทนค่าตั้งค่า
+  if (request.nextUrl.pathname.startsWith("/.well-known/")) {
+    return NextResponse.json({ error: "not_found", message: "This MCP server uses a static bearer token (Authorization header), not OAuth." }, { status: 404 });
+  }
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(

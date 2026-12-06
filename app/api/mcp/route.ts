@@ -88,7 +88,7 @@ async function handle(msg: any): Promise<object | null> {
 }
 
 export async function POST(req: Request) {
-  if (!authed(req)) return NextResponse.json(fail(null, -32001, "Unauthorized"), { status: 401, headers: { "www-authenticate": "Bearer" } });
+  if (!authed(req)) return NextResponse.json(fail(null, -32001, "Unauthorized: ส่ง header Authorization: Bearer <MCP_TOKEN> หรือต่อท้าย URL ด้วย ?key=<MCP_TOKEN>"), { status: 401 });
   let body: any;
   try { body = await req.json(); } catch { return NextResponse.json(fail(null, -32700, "Parse error"), { status: 400 }); }
   if (Array.isArray(body)) {
